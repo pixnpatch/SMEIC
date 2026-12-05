@@ -388,7 +388,7 @@ When an order reaches "ready" status, a background check runs every 60 seconds. 
 
 ## Security
 
-SMEIC implements a comprehensive security model:
+SMEIC implements a comprehensive security model. For a complete, beginner-friendly walkthrough of every control, see [`security.txt`](security.txt).
 
 | Layer | Implementation |
 |---|---|

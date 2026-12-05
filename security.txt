@@ -1,0 +1,2215 @@
+================================================================================
+SMEIC - School Canteen Management System
+================================================================================
+Security Documentation - Complete Guide
+================================================================================
+
+This document explains every security control used in SMEIC in simple language.
+It is written for developers, administrators, and reviewers who need to
+understand WHAT is protected, WHY it matters, HOW it works, and WHERE the code
+lives.
+
+This is internal project documentation. It is NOT the standard RFC 9116
+"security.txt" vulnerability-disclosure file. See section 26 for how to report
+a vulnerability.
+
+IMPORTANT:
+  This document must never contain real passwords, API keys, database
+  credentials, session identifiers, reset tokens, or customer data. Examples
+  use placeholders such as "change-this-strong-password".
+
+TABLE OF CONTENTS:
+   1.  Security overview
+   2.  Threat model and trust boundaries
+   3.  Configuration and secrets
+   4.  Session security
+   5.  Authentication
+   6.  Password policy and storage
+   7.  Authorization (role-based access control)
+   8.  CSRF protection
+   9.  SQL injection prevention
+   10. Cross-site scripting (XSS) prevention
+   11. Input validation and business rules
+   12. File upload security
+   13. Password reset security
+   14. Rate limiting and brute-force protection
+   15. Pickup token security
+   16. Security headers
+   17. Error handling and logging
+   18. Filesystem and web-server hardening
+   19. Database security
+   20. API security
+   21. Dangerous components that were removed
+   22. Security testing and verification
+   23. Deployment checklist (XAMPP and cPanel)
+   24. Incident response
+   25. Known limitations and future improvements
+   26. Reporting a vulnerability
+   27. Quick reference tables
+   28. Glossary
+
+
+================================================================================
+1. SECURITY OVERVIEW
+================================================================================
+
+SMEIC handles money (wallets), personal information (students and parents),
+orders, and staff permissions. A security failure could mean stolen wallet
+funds, unauthorized orders, leaked personal data, or a compromised server.
+
+The application uses DEFENSE IN DEPTH. That means several independent layers
+protect the same asset. If one layer fails, another still helps.
+
+  LAYER 1 - THE BROWSER
+    Output escaping, CSRF tokens, SameSite cookies, Content Security Policy.
+
+  LAYER 2 - THE APPLICATION
+    Login throttling, password policy, role checks, ownership checks, input
+    validation, file-upload validation, secure password reset.
+
+  LAYER 3 - THE DATABASE
+    Prepared statements, unique constraints, transactions, row locks, hashed
+    tokens, least-privilege database user.
+
+  LAYER 4 - THE WEB SERVER
+    Document root limited to public/, .htaccess denials for private folders,
+    PHP execution disabled inside uploads, directory listing disabled.
+
+  LAYER 5 - OPERATIONS
+    HTTPS, secure configuration, log monitoring, backups, secret rotation,
+    dependency updates, incident response.
+
+CORE PRINCIPLES FOLLOWED BY THE CODE:
+
+  1. NEVER TRUST THE CLIENT.
+     Every role, price, quantity, amount, ownership rule, and file type is
+     checked again on the server. Hidden form fields and JavaScript checks are
+     convenience only, never security.
+
+  2. LEAST PRIVILEGE.
+     A student can only read and change their own data. A parent can only see
+     their linked children. A staff member only gets the permissions assigned
+     by the manager. The database user should only have the privileges the app
+     needs.
+
+  3. SECURE BY DEFAULT.
+     APP_ENV defaults to "production". Production hides error details, refuses
+     the development mail-log driver, and requires an explicitly configured
+     base URL.
+
+  4. FAIL CLOSED.
+     Missing CSRF token, wrong role, inactive account, invalid token, invalid
+     file type, or failed database transition all stop the action. The code
+     does not "continue anyway".
+
+  5. NO SECRETS IN SOURCE CONTROL.
+     Credentials live in config/local.php (git-ignored) or SMEIC_* environment
+     variables. No default passwords are shipped. Logs and uploads are not
+     committed.
+
+  6. LOG EVENTS, NOT SECRETS.
+     Security logs record who did what and when, but redact passwords, tokens,
+     CSRF values, API keys, and other reusable secrets.
+
+  7. KEEP MONEY OPERATIONS ATOMIC.
+     Wallet changes and order state changes run inside database transactions
+     with row locks and affected-row checks, so double-clicks or concurrent
+     requests cannot spend the same money twice.
+
+SECURITY AT A GLANCE:
+
+  THREAT                     PRIMARY CONTROL                     WHERE
+  -------------------------  ----------------------------------  ---------------------
+  SQL injection              PDO prepared statements             config/database.php
+  XSS                        output escaping + CSP               config/functions.php
+  CSRF                       per-session token + POST checks     config/functions.php
+  Session fixation           session_regenerate_id(true)         controllers/Auth...
+  Session hijacking          HttpOnly/SameSite/Secure, timeout   config/functions.php
+  Brute force                file-backed rate limiting           config/functions.php
+  Weak passwords             12+ chars, 4 classes, bcrypt 12     config/functions.php
+  Privilege escalation       require_role + ownership checks     controllers/*
+  Password reset abuse       256-bit token, SHA-256 at rest     AuthController.php
+  Malicious upload           MIME + image + size + random name   CanteenController.php
+  Formula injection in CSV   prefix dangerous cells with '       AdminController.php
+  Direct file access         .htaccess denials + public/ root    .htaccess files
+  PHP execution in uploads   engine off + handler removal        uploads/.htaccess
+  Information leakage        generic errors + no-store headers   public/index.php
+  Token guessing             6-digit token + rate limit + expiry CanteenController.php
+  Repudiation                audit_logs + security.log           config/functions.php
+
+
+================================================================================
+2. THREAT MODEL AND TRUST BOUNDARIES
+================================================================================
+
+ASSETS WE PROTECT:
+
+  - User accounts and passwords (admin, canteen, parent, student)
+  - Wallet balances and transaction history
+  - Orders, order items, pickup tokens, and refunds
+  - Student and parent personal data (names, classes, phone, address, email)
+  - Password reset tokens
+  - Audit logs and security logs
+  - The server, database, and deployment configuration
+
+WHO MIGHT ATTACK:
+
+  - An anonymous visitor trying random URLs, login attempts, or uploads
+  - A logged-in student trying to view another student's orders or wallet
+  - A logged-in parent trying to access another family's children
+  - A low-privilege canteen staff member trying manager-only actions
+  - A person who stole a session cookie or password
+  - Automated bots performing credential stuffing or scraping
+  - A curious user manipulating hidden form fields, JSON bodies, or URLs
+  - A malicious or careless administrator (partially out of scope)
+
+TRUST BOUNDARIES:
+
+  Browser / network          UNTRUSTED
+    Every GET parameter, POST field, JSON value, cookie, header, and uploaded
+    file can be forged. The server validates all of them.
+
+  PHP session                SEMI-TRUSTED
+    The session ID is a bearer token. It is protected with HttpOnly,
+    SameSite=Lax, Secure-on-HTTPS, idle timeout, and ID rotation, but anyone
+    who steals it can act as that user until it expires.
+
+  Application code           TRUSTED
+    Controllers and helpers are trusted to enforce policy. A bug in a
+    controller is a real vulnerability, so guards are repeated per action.
+
+  Database                   TRUSTED, BUT LIMITED
+    Queries are parameterized. The app database user should not be root.
+
+  File system                TRUSTED, BUT SEGREGATED
+    Private code, config, logs, and exports are outside the public document
+    root or denied by .htaccess. Uploads are treated as untrusted data.
+
+  Email                      UNTRUSTED TRANSPORT
+    Reset links are secrets. Production must use a real mail transport with
+    TLS where possible. Reset tokens are never written to logs in production.
+
+  Third-party CDNs           LIMITED TRUST
+    Tailwind CSS and fonts are loaded from CDNs. The Content Security Policy
+    restricts which origins may serve scripts, styles, fonts, and images.
+
+OUT OF SCOPE FOR THIS APPLICATION:
+
+  - Physical access to the server or unlocked devices
+  - A compromised hosting provider or database administrator
+  - Large-scale distributed denial of service (use a WAF/CDN)
+  - Zero-day vulnerabilities in PHP, MySQL, Apache, or the operating system
+  - A compromised parent/student email account used for password reset
+  - A malicious administrator with full database access
+
+
+================================================================================
+3. CONFIGURATION AND SECRETS
+================================================================================
+
+FILES:
+
+  config/constants.php          Application constants and environment loading
+  config/local.php              Machine-specific secrets (GIT-IGNORED)
+  config/local.example.php      Safe template committed to the repository
+  config/database.php           PDO connection and schema migrations
+
+CONFIGURATION PRIORITY (highest first):
+
+  1. Environment variables named SMEIC_*
+  2. Values returned by config/local.php
+  3. Safe defaults inside config/constants.php
+
+Example environment variables:
+
+  SMEIC_APP_ENV=production
+  SMEIC_BASE_URL=https://canteen.example.com
+  SMEIC_FORCE_HTTPS=1
+  SMEIC_DB_HOST=localhost
+  SMEIC_DB_PORT=3306
+  SMEIC_DB_NAME=smeic_canteen
+  SMEIC_DB_USER=smeic_app
+  SMEIC_DB_PASS=change-this-strong-password
+  SMEIC_MAIL_DRIVER=mail
+  SMEIC_MAIL_FROM=no-reply@example.com
+
+LOCAL CONFIGURATION:
+
+  Copy config/local.example.php to config/local.php and edit it.
+
+  - config/local.php is listed in .gitignore and must never be committed.
+  - On shared hosting, set file permissions to 600 where possible.
+  - If the host supports environment variables, prefer them for credentials.
+  - Never place config/local.php inside public/ or any web-accessible folder.
+
+ENVIRONMENTS:
+
+  APP_ENV=production (default)
+    - Error details are hidden from users.
+    - Database connection errors show only "Service temporarily unavailable".
+    - The mail-log driver is refused; real mail() is used.
+    - BASE_URL must be configured explicitly.
+    - HTTPS should be enabled and FORCE_HTTPS set to 1.
+
+  APP_ENV=local
+    - Intended for XAMPP and development machines only.
+    - BASE_URL is derived from the current request host, so both
+      http://localhost/... and a LAN address work without editing config.
+    - The mail-log driver may write reset links to logs/mail-dev.log.
+    - Never use APP_ENV=local on a public server.
+
+SECRETS CHECKLIST:
+
+  [ ] No credentials in Git-tracked files
+  [ ] config/local.php exists only on the server and is git-ignored
+  [ ] Database user is dedicated, not root
+  [ ] Database password is long, random, and unique
+  [ ] SMTP/mail credentials are stored in server configuration, not source
+  [ ] Secrets are rotated after any suspected exposure
+  [ ] Backups containing secrets are encrypted and access-controlled
+  [ ] Error messages and logs never print passwords or tokens
+
+DEFAULT ACCOUNTS:
+
+  No default passwords are shipped in database.sql.
+
+  Every seeded account uses the same random, undisclosed bcrypt hash and
+  force_password_change=1. The hash does not correspond to any published
+  password. Seeded accounts must be activated deliberately:
+
+    php scripts/create-admin.php --email=admin@example.com
+    php scripts/create-admin.php --role=canteen --email=manager@example.com \
+        --name="Canteen Manager"
+
+  The CLI script:
+    - Refuses to run outside the command line (PHP_SAPI check).
+    - Generates a 20-character password when --password is omitted.
+    - Enforces the same 12-character password policy.
+    - Prints a generated password once; it is never written to a log.
+    - Updates the users table and the linked canteen_staff row together.
+
+  Never import demo data into a production database. Create real accounts,
+  assign real parents/students, and delete or disable anything you do not need.
+
+
+================================================================================
+4. SESSION SECURITY
+================================================================================
+
+WHERE: config/functions.php (session bootstrap and session_touch()),
+       controllers/AuthController.php (login/logout/change password),
+       public/index.php and public/api/_bootstrap.php (timeout enforcement)
+
+COOKIE SETTINGS:
+
+  session.name              SMEIC_SESSID
+  lifetime                  4 hours (SESSION_LIFETIME)
+  path                      /
+  domain                    not set (host-only cookie)
+  HttpOnly                  true  -> JavaScript cannot read the cookie
+  SameSite                  Lax   -> blocks most cross-site POST requests
+  Secure                    true when HTTPS is detected, false on plain HTTP
+
+  Additional PHP settings:
+    session.use_strict_mode = 1   -> reject attacker-supplied unknown IDs
+    session.use_only_cookies = 1  -> never accept session IDs in URLs
+    session.cookie_httponly = 1
+    session.gc_maxlifetime = SESSION_LIFETIME
+
+WHY EACH SETTING MATTERS:
+
+  HttpOnly
+    If an XSS bug exists, JavaScript still cannot directly read the session
+    cookie. This does not fix XSS, but it reduces the damage.
+
+  SameSite=Lax
+    The browser will not send the cookie on most cross-site POST requests,
+    which is a second line of defense behind CSRF tokens.
+
+  Secure
+    On HTTPS, the browser only sends the cookie over encrypted connections.
+    On local HTTP, it must be false or login would break. Always use HTTPS in
+    production.
+
+  Strict mode
+    Prevents session fixation by refusing session IDs the server did not
+    generate.
+
+IDLE TIMEOUT AND ROTATION:
+
+  - SESSION_IDLE_TIMEOUT is 1 hour.
+  - session_touch() runs on every page and API request.
+  - If the user has been inactive longer than the limit:
+      * $_SESSION is cleared
+      * the session ID is regenerated
+      * a security event is logged
+      * HTML pages redirect to the login page
+      * API requests return HTTP 401 {"ok":false,"error":"Session expired"}
+  - Every 30 minutes, the session ID is rotated while preserving data.
+  - last_activity and session_started_at are stored server-side in the session.
+
+LOGIN:
+
+  On successful authentication:
+    session_regenerate_id(true);   // new ID, old ID destroyed
+    $_SESSION = [];                // discard any pre-login data
+    ... store user_id, role, name, username, force_change ...
+    $_SESSION['last_activity'] = time();
+    $_SESSION['session_started_at'] = time();
+    csrf_rotate();                 // new CSRF token
+
+  This blocks session fixation: an attacker who planted a session ID before
+  login does not get the authenticated session.
+
+LOGOUT:
+
+  - Clears $_SESSION.
+  - Expires the session cookie (past expiry, HttpOnly, SameSite=Lax).
+  - Calls session_destroy().
+  - Starts a fresh session and regenerates the ID.
+  - Logs a logout security event.
+
+FORCE PASSWORD CHANGE:
+
+  If force_change=1, public/index.php only allows:
+    change-password, logout, login
+  Every other action redirects to the change-password page. This prevents a
+  user with a temporary password from using the application before replacing
+  it.
+
+LIMITATIONS:
+
+  - Sessions are stored by PHP on the local server. On multi-server setups,
+    use a shared session store (Redis/database) or sticky sessions.
+  - There is no "log out all devices" button. To invalidate every session,
+    delete the PHP session files or change the session name.
+  - SameSite=Lax is strong but not a replacement for CSRF tokens.
+
+
+================================================================================
+5. AUTHENTICATION
+================================================================================
+
+WHERE: controllers/AuthController.php
+
+SUPPORTED ROLES AND LOGIN IDENTIFIERS:
+
+  admin      email address in users.role='admin'
+  canteen    email address in users.role='canteen' joined to active staff
+  parent     parent_id such as P10001, or email address
+  student    student_id such as S10001
+
+LOGIN FLOW:
+
+  1. The login form includes a CSRF token.
+  2. The role must be one of admin, student, parent, canteen.
+  3. Identifier and password must be present.
+  4. Identifier is limited to 190 characters and password to 128 characters.
+  5. Two rate-limit buckets are checked:
+       - account: identifier + client IP
+       - network: client IP only
+  6. The matching account is loaded with a prepared statement.
+  7. password_verify() compares the submitted password with the bcrypt hash.
+  8. Account state is checked:
+       - admin: users.is_active must be 1
+       - canteen: users.is_active AND canteen_staff.is_active must be 1
+       - student: is_deleted must be 0
+       - parent: the parents row must exist; parents have no is_active flag, so
+         administrators revoke access by deleting the account
+  9. If the hash needs upgrading, it is rehashed at cost 12 and saved.
+ 10. On success: session regeneration, session payload reset, CSRF rotation,
+     security event, then redirect by role.
+ 11. On failure: generic "Invalid login credentials." message. The response
+     does not reveal whether the account exists.
+
+ACCOUNT ENUMERATION:
+
+  - Login errors are deliberately generic.
+  - Forgot-password always displays the same "If an account exists..." result.
+  - Password reset lookup never reveals whether an email is registered.
+  - Timing differences can still exist (bcrypt only runs for real accounts),
+    but rate limiting makes large-scale probing impractical.
+
+DISABLED ACCOUNTS:
+
+  - Admin: users.is_active must be 1.
+  - Canteen: both users.is_active and canteen_staff.is_active must be 1. This
+    prevents a disabled staff member from logging in through a stale users row.
+  - Student: is_deleted must be 0.
+  - Parent: the parents row must exist. Parents have no is_active column, so
+    revoking access means deleting the parent account (and deciding what to do
+    with linked students).
+  - Disabling a staff member in the UI updates both tables atomically.
+
+ROLE REDIRECTS:
+
+  admin    -> admin/dashboard
+  student  -> student/dashboard
+  parent   -> parent/dashboard
+  canteen  -> canteen/dashboard
+
+WHAT IS NOT USED:
+
+  - No "remember me" persistent login tokens.
+  - No social login.
+  - No security questions.
+  - No password hints.
+  - No login by user ID alone; a password is always required.
+
+
+================================================================================
+6. PASSWORD POLICY AND STORAGE
+================================================================================
+
+WHERE: config/functions.php, config/constants.php,
+       controllers/AuthController.php, controllers/AdminController.php,
+       controllers/CanteenController.php, scripts/create-admin.php
+
+POLICY (PASSWORD_MIN_LENGTH / PASSWORD_MAX_LENGTH):
+
+  - Minimum 12 characters
+  - Maximum 128 characters
+  - At least one uppercase letter
+  - At least one lowercase letter
+  - At least one number
+  - At least one symbol
+  - Rejects a small list of common passwords, including the old demo
+    passwords, compared case-insensitively
+
+STORAGE:
+
+  - bcrypt via password_hash(..., PASSWORD_BCRYPT, ['cost' => 12])
+  - Each password has a unique salt generated by PHP.
+  - Hashes are 60 characters and stored in VARCHAR(255) columns.
+  - password_verify() is used for comparison; plaintext is never stored.
+  - password_needs_rehash() upgrades older cost-10 hashes on successful login.
+  - Cost 12 is a deliberate trade-off between resistance to offline cracking
+    and login latency on shared hosting.
+
+WHERE HASHES LIVE:
+
+  users.password            admin, parent, canteen login rows
+  canteen_staff.password    canteen profile (kept in sync with users)
+  parents.password          parent profile (kept in sync with users)
+  students.password         student login only
+
+  Parent and canteen passwords are stored twice because the application reads
+  from both the role table and the shared users table. Every password change
+  updates both copies inside a transaction so they cannot drift apart.
+
+TEMPORARY PASSWORDS:
+
+  - Generated with random_int() through generate_strong_password().
+  - Admin-created students/parents and new staff receive 16-character
+    temporary passwords.
+  - create-admin.php generates 20 characters when --password is omitted.
+  - The plaintext is shown once to the administrator, hashed immediately, and
+    never written to audit or application logs.
+  - force_password_change=1 forces the user to choose a new password.
+
+CHANGE PASSWORD:
+
+  - Requires login and a valid CSRF token.
+  - Verifies the current password.
+  - Rejects a new password equal to the current one.
+  - Enforces the policy and confirmation match.
+  - Updates all relevant tables in a transaction.
+  - Clears force_password_change.
+  - Regenerates the session ID and rotates the CSRF token.
+
+IMPORTANT BCRYPT NOTE:
+
+  bcrypt only considers the first 72 bytes of a password. The policy permits
+  up to 128 characters, so characters beyond byte 72 do not add strength.
+  Use a passphrase shorter than 72 bytes for maximum compatibility. This is
+  documented as a known limitation; it does not expose existing hashes.
+
+
+================================================================================
+7. AUTHORIZATION (ROLE-BASED ACCESS CONTROL)
+================================================================================
+
+WHERE: config/functions.php (require_login, require_role),
+       controllers/CanteenController.php (manager and permission checks),
+       controllers/* (ownership filters), public/api/* (role checks)
+
+SERVER-SIDE GUARDS:
+
+  require_login()
+    Redirects anonymous users to the login page.
+
+  require_role(['admin'])
+    Stops the request unless the session role is exactly admin.
+    Other roles are redirected with an "Unauthorized access." flash message.
+
+  require_post()
+    Returns HTTP 405 and an Allow: POST header for non-POST requests.
+
+  CanteenController::loadCurrentStaff()
+    Loads the logged-in canteen user, verifies the linked canteen_staff row is
+    active, and redirects if it is not.
+
+  CanteenController::requireManager()
+    Only role='manager' may manage staff, permissions, or manager-only pages.
+
+  CanteenController::requirePermission($permission)
+    Managers pass automatically. Staff need the specific flag:
+      can_verify_tokens
+      can_complete_orders
+      can_view_pending_orders
+
+ROLE CAPABILITIES (SUMMARY):
+
+  ADMIN
+    - Full student, parent, menu, order, transaction, report, and audit access
+    - Create/reset students and parents
+    - Top up wallets
+    - Export CSV/PDF reports
+    - Cannot log in as another user
+
+  STUDENT
+    - View own dashboard, menu, cart, orders, transactions, notifications
+    - Checkout using own wallet balance
+    - View own pickup token after an order is ready
+    - Submit feedback only for own completed orders
+    - Cannot mark an order picked up; only staff can do that
+    - Cannot read another student's data
+
+  PARENT
+    - View linked children and their orders/transactions
+    - Transfer funds only from own wallet to own linked child
+    - Submit preferences for existing available menu items
+    - Cannot transfer to an unrelated student
+    - Cannot read another family's data
+
+  CANTEEN MANAGER
+    - View orders, accept/prepare/ready/cancel, verify pickup tokens
+    - Manage menu and daily specials
+    - Create/edit/disable/delete staff (maximum 3 staff accounts)
+    - Cannot delete the manager account
+    - Staff account changes are synchronized with the users table
+
+  CANTEEN STAFF
+    - Only the pages and actions allowed by their permission flags
+    - Cannot manage staff or change permissions
+
+OWNERSHIP CHECKS (EXAMPLES):
+
+  - Student cart and checkout queries filter by the session student id.
+  - Student order tracking and token pages verify the order belongs to them.
+  - Feedback submission checks:
+      * the order belongs to the student
+      * the order status is picked_up
+      * feedback has not already been submitted for that order
+  - Parent child lists join through parent_id from the session.
+  - Parent transfer verifies the student is linked to that parent.
+  - Parent preferences verify the menu item exists and is available.
+  - Admin export and audit pages re-check the admin role.
+
+UI HIDING IS NOT SECURITY:
+
+  Sidebars and buttons may hide links based on role, but every controller
+  action still calls the appropriate guard. A user who types a URL directly
+  gets the same server-side check.
+
+STAFF LIMIT:
+
+  The manager may create at most three role='staff' accounts. The count is
+  checked server-side before insertion. The manager account is additional and
+  cannot be deleted through the staff UI.
+
+
+================================================================================
+8. CSRF PROTECTION
+================================================================================
+
+WHERE: config/functions.php (csrf_token, csrf_field, csrf_check, csrf_rotate),
+       every state-changing controller action and API endpoint.
+
+WHAT IS CSRF?
+
+  Cross-Site Request Forgery tricks a logged-in user's browser into sending a
+  request the user did not intend. Example: a malicious page auto-submits a
+  form to transfer wallet funds. The browser attaches the session cookie, so
+  the server must also require a secret token that the malicious page cannot
+  read.
+
+TOKEN DESIGN:
+
+  - 32 random bytes from random_bytes(32), encoded as 64 hex characters.
+  - Stored in $_SESSION['csrf_token'] and generated lazily.
+  - Embedded in forms with csrf_field() as a hidden input named csrf_token.
+  - Also exposed in a <meta name="csrf-token"> tag for JavaScript.
+  - AJAX sends it as the X-CSRF-Token header.
+
+VALIDATION:
+
+  csrf_check() accepts the token from:
+    - $_POST['csrf_token']
+    - $_SERVER['HTTP_X_CSRF_TOKEN']
+
+  It requires:
+    - a string
+    - exactly 64 characters
+    - all hexadecimal characters
+    - hash_equals() comparison against the session token
+
+  hash_equals() is constant-time, which avoids leaking the token through
+  timing differences.
+
+ROTATION:
+
+  csrf_rotate() deletes the token. A new one is generated on the next call.
+  Rotation happens:
+    - after successful login
+    - after a password change
+    - after a password reset
+
+POST-ONLY RULES:
+
+  - All actions that create, update, delete, pay, transfer, cancel, verify, or
+    change state require POST.
+  - require_post() returns 405 for GET requests.
+  - Sensitive APIs require both POST and a valid CSRF token.
+  - GET requests are used for reading pages and exports. The logout link is a
+    GET request that only destroys the current session; it does not expose
+    data or perform a business action.
+
+CSRF + SAMESITE:
+
+  SameSite=Lax on the session cookie blocks most cross-site POST requests.
+  CSRF tokens remain mandatory because:
+    - older browsers may ignore SameSite
+    - same-site subdomain attacks are still possible
+    - defense in depth is required for money operations
+
+API EXAMPLES:
+
+  public/api/transfer-funds.php
+    - requires role=parent
+    - requires csrf_check()
+    - validates amount and child ownership
+
+  public/api/mark-notification-read.php
+    - requires login
+    - requires csrf_check()
+    - only updates notifications for the current user and role
+
+  public/api/mark-ready-pickup-reminder.php
+    - requires canteen/admin
+    - requires csrf_check()
+
+  public/api/check-pickup-reminders.php
+    - requires student/canteen/admin
+    - requires csrf_check()
+    - students only receive reminders for their own orders
+
+
+================================================================================
+9. SQL INJECTION PREVENTION
+================================================================================
+
+WHERE: config/database.php and every controller.
+
+THE RULE:
+
+  User input is NEVER concatenated into SQL. Every value is passed through a
+  PDO prepared statement placeholder (?).
+
+  Example:
+
+    $stmt = $pdo->prepare("SELECT * FROM students WHERE student_id = ?");
+    $stmt->execute([$studentId]);
+    $student = $stmt->fetch();
+
+  PDO sends the SQL structure and the data separately, so a value like
+  "' OR 1=1 --" is treated as literal text, not SQL code.
+
+PDO SETTINGS:
+
+  PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION
+  PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
+  PDO::ATTR_EMULATE_PREPARES   => false
+
+  Emulated prepares are disabled so MySQL performs real server-side
+  preparation. This is the strongest and most predictable behavior.
+
+DYNAMIC IDENTIFIERS:
+
+  SQL identifiers (table and column names) cannot be bound with placeholders.
+  The code therefore restricts them to safe, fixed values:
+
+  - generate_id() validates the table and column with
+    /^[A-Za-z0-9_]+$/ before interpolation. Callers pass constants, not user
+    input.
+  - Parent login chooses between the fixed columns parent_id and email based
+    on a P1xxxx pattern; the column name is not taken from the request.
+  - Admin export only accepts orders, transactions, or menu from a whitelist.
+  - Staff role and permission values are fixed strings.
+
+MONEY AND ORDER INTEGRITY:
+
+  SQL injection is not the only database risk. Race conditions and double
+  submissions can also corrupt data. The code uses:
+
+  - Transactions (beginTransaction / commit / rollBack)
+  - Row locks: SELECT ... FOR UPDATE on wallet and order rows
+  - Affected-row checks: if ($update->rowCount() !== 1) { reject }
+  - Server-side price lookups; the client never supplies the item price
+  - Refund logic that runs inside the cancellation transaction
+
+  Examples:
+    - Checkout locks the student wallet, checks the balance, inserts the
+      order, inserts order items, debits the wallet, and writes a transaction.
+    - Parent transfer locks both the parent wallet and the student wallet.
+    - Cancel locks the order, verifies the current status, refunds once, and
+      marks the order cancelled.
+    - Accept/ready/picked-up updates include the expected old status in the
+      WHERE clause, so replaying a request cannot skip a state.
+
+
+================================================================================
+10. CROSS-SITE SCRIPTING (XSS) PREVENTION
+================================================================================
+
+WHERE: config/functions.php (e), all views, JSON helpers, security headers.
+
+THE RULE:
+
+  Escape data at the point of output, not at the point of input.
+
+  The e() helper is:
+
+    htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8')
+
+  ENT_QUOTES escapes both single and double quotes, so values are safe inside
+  HTML text, attributes, and inline JavaScript strings.
+
+WHAT IS ESCAPED:
+
+  - Names, emails, phone numbers, addresses
+  - Order numbers, menu names, descriptions
+  - Flash messages and error messages
+  - Audit log details
+  - CSV/PDF cell values
+  - Anything else that originated from a user or the database
+
+WHAT IS NOT TRUSTED:
+
+  - The application never renders raw HTML supplied by a user.
+  - The application does not use eval() on user input.
+  - JSON responses use json_encode(), which escapes quotes and control
+    characters.
+  - JavaScript updates use textContent for messages and badges. Static SVG
+    markup is the only innerHTML usage; it contains no user data.
+
+CONTENT SECURITY POLICY:
+
+  send_security_headers() emits a CSP that:
+    - defaults to 'self'
+    - blocks object/embed content (object-src 'none')
+    - restricts frames (frame-ancestors 'self')
+    - restricts form submissions to the same origin (form-action 'self')
+    - restricts base URLs (base-uri 'self')
+    - allows images from self, data:, blob:, and https:
+    - allows scripts from self and the Tailwind/jsDelivr CDNs
+    - allows styles from self, Google Fonts, and the Tailwind CDN
+    - upgrades insecure requests when HTTPS is active
+
+WHY 'unsafe-inline' AND 'unsafe-eval' APPEAR:
+
+  The current UI uses inline event handlers, inline style attributes, and the
+  Tailwind CDN runtime. Those require 'unsafe-inline' (and Tailwind requires
+  'unsafe-eval'). This weakens CSP as an XSS mitigation. Output escaping
+  remains the primary defense.
+
+  Future improvement: self-host Tailwind and fonts, move inline JavaScript to
+  external files, remove inline handlers, and adopt nonce-based CSP with no
+  'unsafe-inline' or 'unsafe-eval'.
+
+ADDITIONAL HEADERS:
+
+  X-XSS-Protection: 0
+    Disables the legacy browser XSS auditor, which can itself introduce
+    vulnerabilities. Modern browsers rely on CSP instead.
+
+  X-Content-Type-Options: nosniff
+    Stops MIME sniffing that could turn a text file into executable script.
+
+  X-Frame-Options: SAMEORIGIN and frame-ancestors 'self'
+    Prevent clickjacking by other origins.
+
+
+================================================================================
+11. INPUT VALIDATION AND BUSINESS RULES
+================================================================================
+
+WHERE: controllers/*, config/functions.php.
+
+GENERAL RULES:
+
+  - Cast numeric values with (int) or (float) and validate ranges.
+  - Trim strings and reject empty required fields.
+  - Validate emails with filter_var(..., FILTER_VALIDATE_EMAIL).
+  - Limit identifier and password lengths before doing expensive work.
+  - Reject unknown roles, actions, export kinds, and file types.
+  - Never trust hidden fields such as price, total, role, user id, or status.
+  - Re-read the authoritative values from the database.
+
+EXAMPLES OF ENFORCED RULES:
+
+  Checkout
+    - Cart must not be empty.
+    - Every item must still be available.
+    - Quantity must be a positive integer within allowed limits.
+    - Total is calculated from database prices, not from the form.
+    - Wallet balance is checked under a row lock.
+    - The order and order items are written in one transaction.
+
+  Orders
+    - Only pending orders can be accepted/cancelled.
+    - Only accepted/preparing orders can be marked ready.
+    - Only ready orders can be verified or marked picked up.
+    - Status changes use affected-row checks to prevent replays.
+    - Cancellation refunds exactly once and records a transaction.
+
+  Transfers
+    - Only parents can transfer.
+    - The student must be linked to the parent.
+    - The amount must be positive, numeric, and within the parent balance.
+    - Both wallets are locked and updated in one transaction.
+    - Client-supplied balances are ignored.
+
+  Top-ups
+    - Admin only.
+    - Target must be a valid student or parent.
+    - Amount must be positive and finite.
+    - Wallet update and transaction record are atomic.
+
+  Feedback
+    - Student only.
+    - Order must belong to the student.
+    - Order must be picked_up.
+    - One feedback per order; duplicates are rejected.
+    - Rating is validated to the allowed range.
+
+  Preferences
+    - Parent only.
+    - Menu item must exist and be available.
+    - Note length and content are bounded.
+
+  Daily specials
+    - Menu item must exist.
+    - Expiry must be a valid future timestamp.
+    - Only one active special is intended at a time.
+
+  CSV exports
+    - Admin only.
+    - Kind is restricted to orders, transactions, or menu.
+    - Cells beginning with =, +, -, @, tab, or carriage return are prefixed
+      with a single quote to prevent spreadsheet formula injection.
+    - fputcsv() is called with an explicit escape argument (empty string) for
+      PHP 8.4+ compatibility.
+
+  JSON input
+    - json_input() refuses bodies larger than 1 MB.
+    - Invalid JSON returns an empty array; the endpoint then fails validation.
+
+  Redirects
+    - redirect() rejects CR/LF characters to prevent header injection.
+
+
+================================================================================
+12. FILE UPLOAD SECURITY
+================================================================================
+
+WHERE: controllers/CanteenController.php (menuSave),
+       public/assets/uploads/.htaccess.
+
+WHO CAN UPLOAD:
+
+  Only an authenticated canteen user (manager or staff) can upload a menu
+  image. Students and parents cannot upload files.
+
+VALIDATION PIPELINE:
+
+  1. The request must be POST and carry a valid CSRF token.
+  2. The file must have been uploaded through PHP:
+       is_uploaded_file($f['tmp_name'])
+  3. Upload errors are rejected (only UPLOAD_ERR_OK is accepted).
+  4. Size must be greater than 0 and at most 4 MB.
+  5. The real MIME type is detected with mime_content_type().
+  6. Only these MIME types are allowed:
+       image/jpeg -> .jpg
+       image/png  -> .png
+       image/webp -> .webp
+       image/gif  -> .gif
+     SVG is deliberately NOT allowed because SVG can contain scripts.
+  7. getimagesize() must confirm real image dimensions.
+  8. The image must not exceed 25,000,000 pixels (25 MP), limiting
+     decompression-bomb style attacks.
+  9. The stored filename is generated by the server:
+       menu_ + 24 random hex characters + extension from the MIME map
+     The user's original filename is never used.
+ 10. move_uploaded_file() moves the file into public/assets/uploads/menu/.
+ 11. Permissions are set to 0644.
+ 12. When editing an item, the "existing image" value must be a plain
+     basename matching:
+       /^menu_[A-Za-z0-9]+\.(jpg|png|webp|gif)$/
+     This blocks path traversal and arbitrary file references.
+
+WHY EACH CHECK MATTERS:
+
+  MIME check
+    A file named photo.jpg could actually be PHP code. The server checks the
+    content type, not the extension.
+
+  getimagesize()
+    Confirms the bytes form a real image and provides dimensions.
+
+  Random filename
+    Prevents overwriting other files, guessing names, and path manipulation.
+
+  Extension from MIME map
+    The extension is chosen by the server, so an attacker cannot request .php.
+
+WEB-SERVER PROTECTION IN UPLOADS:
+
+  public/assets/uploads/.htaccess does all of the following:
+    - Options -Indexes -ExecCGI (no directory listing, no CGI)
+    - Removes PHP handlers for .php, .phtml, .php3-8, .phar
+    - Removes PHP types
+    - php_flag engine off for mod_php variants
+    - Denies .php, .phtml, .phar, .pl, .py, .cgi, .sh, .asp, .aspx, .jsp,
+      and .htaccess files
+
+  This means even if an attacker somehow places a PHP file in the upload
+  directory, Apache will not execute it.
+
+RESIDUAL RISKS AND RECOMMENDATIONS:
+
+  - Image parsers can have vulnerabilities. Re-encode uploaded images with a
+    trusted library if the threat model requires it.
+  - Uploads are served from the same origin. For higher assurance, serve them
+    from a separate domain or object storage with a restrictive CSP.
+  - Malware scanning is not built in. Add ClamAV or a hosting malware scanner
+    if untrusted staff upload files.
+  - The 4 MB / 25 MP limits are application-level. Also configure PHP
+    upload_max_filesize and post_max_size on the server.
+
+
+================================================================================
+13. PASSWORD RESET SECURITY
+================================================================================
+
+WHERE: controllers/AuthController.php (forgotPassword, resetPassword,
+       requestReset), database.sql (password_resets).
+
+WHO CAN USE IT:
+
+  Accounts with an email address in the users table: admin, canteen, parent.
+  Students do not have an email login, so an administrator resets student
+  passwords from the admin panel instead.
+
+REQUEST FLOW:
+
+  1. The form requires a valid CSRF token.
+  2. The email must be syntactically valid.
+  3. The response is always the same, whether or not the account exists:
+       "If an account exists, a reset link has been sent."
+  4. Rate limit: 3 requests per hour per email + IP.
+  5. If the account exists and is active:
+       - generate 32 random bytes -> 64 hex characters
+       - store only SHA-256(token), never the raw token
+       - delete any previous tokens for that email
+       - insert a new row with a 1-hour expiry
+       - email the raw token in a link
+  6. In production, the mail-log driver is refused. In local development, the
+     link may be written to logs/mail-dev.log for testing.
+
+WHY STORE A HASH?
+
+  If an attacker reads the database, they still cannot use the reset rows to
+  take over accounts. SHA-256 is one-way. The raw token exists only in the
+  email and in the user's browser.
+
+REDEEM FLOW:
+
+  1. The token must be exactly 64 hex characters.
+  2. The page sends Referrer-Policy: no-referrer so the token does not leak to
+     third-party sites through the Referer header.
+  3. Rate limit: 10 attempts per hour per token-prefix + IP.
+  4. The SHA-256 hash is looked up with expires_at > NOW().
+  5. Invalid/expired tokens show a generic error.
+  6. On POST:
+       - CSRF token is required
+       - new password policy is enforced
+       - confirmation must match
+       - the users row must exist and be active
+       - users.password is updated
+       - parents.password or canteen_staff.password is updated in the same
+         transaction when applicable
+       - every reset token for that email is deleted (single use)
+       - session ID and CSRF token are rotated
+       - the user is redirected to login (not auto-logged in)
+  7. Successful resets are logged as security events.
+
+TOKEN PROPERTIES:
+
+  Entropy        256 bits (32 random bytes)
+  Format         64 lowercase hex characters
+  Storage        CHAR(64) SHA-256 hash
+  Lifetime       1 hour (PASSWORD_RESET_TOKEN_TTL)
+  Reuse          forbidden; all tokens for the email are deleted
+  Enumeration    safe responses
+  Referrer       no-referrer on the reset page
+  Rate limit     request and redemption both limited
+
+WHAT NOT TO DO:
+
+  - Never email a plaintext password.
+  - Never put the token in a log in production.
+  - Never reuse a token.
+  - Never reveal whether an email exists.
+  - Never allow a reset for an inactive account.
+
+
+================================================================================
+14. RATE LIMITING AND BRUTE-FORCE PROTECTION
+================================================================================
+
+WHERE: config/functions.php, config/constants.php,
+       controllers/AuthController.php, controllers/CanteenController.php.
+
+WHY FILE-BACKED?
+
+  The application must work on shared hosting without Redis or a new database
+  table. Rate-limit state is stored as small JSON files under logs/security/,
+  which is private and git-ignored.
+
+HOW IT WORKS:
+
+  - Identity is hashed: sha256(scope + '|' + lowercase(identity)).
+  - Each bucket file stores:
+      count, first, last, locked_until
+  - Reads and writes use flock(LOCK_EX) so concurrent requests do not corrupt
+    the file.
+  - A bucket resets when its window expires.
+  - When count reaches the maximum, locked_until is set.
+  - A successful login clears the account bucket.
+
+LIMITS:
+
+  SCOPE              IDENTITY                 MAX   WINDOW   LOCK
+  -----------------  -----------------------  ----  -------  -------
+  login              identifier + IP          5     15 min   15 min
+  login_ip           client IP                20    1 hour   1 hour
+  password_reset     email + IP               3     1 hour   1 hour
+  reset_token        token prefix + IP        10    1 hour   1 hour
+  token_verify       user id + IP             5     15 min   15 min
+
+BEHAVIOR:
+
+  - Login failures return the same generic message until the bucket locks.
+  - Locked requests receive "Too many attempts. Please try again in N minutes."
+  - Locked attempts are logged as security events.
+  - Successful token verification clears the token bucket.
+  - Failed token verification increments it.
+
+LIMITATIONS:
+
+  - The limits are per web server. Multiple servers need a shared store.
+  - Attackers behind the same NAT/proxy share an IP bucket. This can lock out
+    legitimate users; tune LOGIN_IP_MAX_ATTEMPTS for your environment.
+  - Distributed attacks from many IPs are not stopped by per-IP limits. Use a
+    WAF or edge rate limiting for high-risk deployments.
+  - Old bucket files are small but are not automatically deleted. Periodically
+    clean logs/security/ files older than a few days.
+  - The code uses REMOTE_ADDR and does not trust X-Forwarded-For unless a
+    trusted proxy is explicitly configured. This prevents trivial IP spoofing.
+
+
+================================================================================
+15. PICKUP TOKEN SECURITY
+================================================================================
+
+WHERE: config/functions.php (generate_pickup_token, is_token_expired,
+       check_token_rate_limit, log_token_verification),
+       controllers/CanteenController.php (scanPickup),
+       controllers/StudentController.php (token display).
+
+PURPOSE:
+
+  When an order is ready, the student receives a 6-digit pickup token. Canteen
+  staff verify the token before handing over the food. This proves the person
+  collecting the order is the student or someone with the student's token.
+
+TOKEN GENERATION:
+
+  - random_int(111111, 999999) - cryptographically secure, not mt_rand().
+  - The database has a UNIQUE key on orders.pickup_token.
+  - Generation retries up to 25 times to find an unused token.
+  - token_generated_at is set when the order becomes ready.
+  - Tokens expire after 24 hours (TOKEN_EXPIRY_HOURS).
+
+VERIFICATION:
+
+  - Staff must have can_verify_tokens or be a manager.
+  - The request must be POST with a valid CSRF token.
+  - Rate limit: 5 attempts per 15 minutes per user + IP.
+  - The token is looked up with a prepared statement.
+  - The order must be in ready status.
+  - Expired tokens are rejected.
+  - A wrong token increments the rate limit and returns a generic error.
+  - A correct token marks the order picked_up, records the staff member, and
+    notifies the student.
+  - The self-pickup endpoint is blocked; students cannot mark their own order
+    picked up through the web UI.
+
+LOGGING:
+
+  - token_verification_log stores the order id, success flag, staff id, IP, and
+    time.
+  - The token column stores only the first 20 hex characters (80 bits) of the
+    SHA-256 hash, not the reusable 6-digit token.
+  - This supports auditing without creating a usable token database.
+
+LIMITATIONS:
+
+  - Six digits provide 900,000 possibilities. Rate limiting and expiry are what
+    make guessing impractical.
+  - A student can share the token intentionally. The token proves knowledge,
+    not identity.
+  - Staff should also visually confirm the student ID when policy requires it.
+
+
+================================================================================
+16. SECURITY HEADERS
+================================================================================
+
+WHERE: config/functions.php (send_security_headers), public/index.php,
+       public/api/_bootstrap.php, public/.htaccess.
+
+HEADERS SENT BY PHP ON DYNAMIC RESPONSES:
+
+  X-Content-Type-Options: nosniff
+    Stops MIME sniffing.
+
+  X-Frame-Options: SAMEORIGIN
+    Blocks framing by other origins (clickjacking).
+
+  X-XSS-Protection: 0
+    Disables the legacy auditor.
+
+  Referrer-Policy: strict-origin-when-cross-origin
+    Sends only the origin for cross-site requests, nothing for downgrades.
+    The reset-password page overrides this with no-referrer.
+
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(),
+                      usb=()
+    Disables browser features the app does not need.
+
+  Cross-Origin-Opener-Policy: same-origin
+    Isolates the browsing context from cross-origin windows.
+
+  Cross-Origin-Resource-Policy: same-origin
+    Prevents other origins from loading the app's resources.
+
+  X-Permitted-Cross-Domain-Policies: none
+    Blocks legacy cross-domain policy files.
+
+  Content-Security-Policy:
+    default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'
+    https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self'
+    'unsafe-inline' https://fonts.googleapis.com https://cdn.tailwindcss.com;
+    font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:
+    blob: https:; connect-src 'self'; media-src 'self'; object-src 'none';
+    frame-ancestors 'self'; base-uri 'self'; form-action 'self';
+    worker-src 'self' blob:; manifest-src 'self'
+
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+    Sent only when HTTPS is active.
+
+  Cache-Control: no-store, private
+    Sent on authenticated pages and API responses so one-time passwords,
+    balances, and personal data are not cached by shared proxies.
+
+  X-Powered-By
+    Removed by header_remove('X-Powered-By') so the PHP version is not
+    advertised.
+
+STATIC FILES:
+
+  public/.htaccess adds the core headers to static assets as well. It first
+  unsets any existing copy and then sets the header, so dynamic responses do
+  not end up with duplicates.
+
+HTTPS:
+
+  - FORCE_HTTPS=1 redirects plain HTTP to HTTPS.
+  - HSTS is only sent over HTTPS; sending it over HTTP is ignored by browsers.
+  - Enable FORCE_HTTPS only after a valid certificate works, or users will be
+    locked out.
+  - HSTS with includeSubDomains affects every subdomain. Use it deliberately.
+
+REVERSE PROXIES:
+
+  request_is_https() checks $_SERVER['HTTPS'] and port 443 directly. If TLS is
+  terminated at a proxy, configure the proxy to pass a trusted HTTPS indicator,
+  or adjust the helper carefully. Do not blindly trust client headers.
+
+
+================================================================================
+17. ERROR HANDLING AND LOGGING
+================================================================================
+
+WHERE: public/index.php, public/api/_bootstrap.php, config/database.php,
+       config/functions.php.
+
+ERROR DISPLAY:
+
+  - error_reporting(E_ALL) is enabled so problems are logged.
+  - display_errors is set to 0 so users never see stack traces, paths, SQL, or
+    credentials.
+  - log_errors writes to logs/php_error.log.
+  - The API bootstrap installs an exception handler that returns:
+      HTTP 500
+      {"ok":false,"error":"Server error"}
+  - The database connection handler shows a generic message in production and
+    a more helpful message only in local development.
+
+SECURITY LOG (logs/security.log):
+
+  Events include:
+    login.success, login.failed, login.locked, login.invalid_length,
+    logout, session.idle_timeout, password_reset.requested,
+    password_reset.rate_limited, password_reset.completed
+
+  Each line is JSON with:
+    time, event, IP, user_id, role, context
+
+  log_security_event() redacts context keys named:
+    password, token, csrf, secret, api_key
+
+  Never pass a raw reset token or password into a log context.
+
+APPLICATION LOG (logs/app.log):
+
+  app_log() strips \r and \n before writing. This prevents log injection where
+  an attacker inserts fake new lines to forge log entries.
+  It is used for operational errors, not for secrets.
+
+AUDIT LOG (audit_logs table):
+
+  Records administrative and staff actions such as:
+    student.create, student.delete, student.reset, parent.create,
+    staff.create, staff.update, staff.delete, staff.toggle, top-ups,
+    exports, and other privileged changes.
+
+  Details may include IDs and action names, but never plaintext passwords,
+  reset tokens, or session values.
+
+TOKEN LOG (token_verification_log table):
+
+  Stores a truncated SHA-256 prefix, success flag, staff id, IP, and time.
+
+LOG PROTECTION:
+
+  - logs/ is denied by .htaccess and git-ignored.
+  - logs/security/ is additionally ignored and should be mode 750.
+  - Logs may contain personal data (IP, email, user id). Treat them as
+    confidential, restrict access, and define a retention period.
+  - Rotate logs so they do not fill the disk on shared hosting.
+  - Do not commit logs. The repository history was purged of old debug logs.
+
+WHAT TO LOG:
+
+  - Authentication success/failure, lockouts, resets
+  - Privilege changes, staff changes, account disablement
+  - Money movements and refunds
+  - Token verification attempts
+  - Unexpected exceptions and database errors
+
+WHAT NOT TO LOG:
+
+  - Passwords or password hashes
+  - Raw reset tokens, CSRF tokens, session IDs
+  - Full payment card data (the app does not process cards)
+  - Unnecessary personal data beyond what is needed to investigate
+
+
+================================================================================
+18. FILESYSTEM AND WEB-SERVER HARDENING
+================================================================================
+
+RECOMMENDED DOCUMENT ROOT:
+
+  Point the web server at the public/ directory:
+
+    /home/USER/smeic/public
+
+  This makes config/, controllers/, views/, logs/, exports/, scripts/, and
+  vendor/ unreachable by URL even if .htaccess is ignored.
+
+  On XAMPP the app may run at:
+    http://localhost/SMEIC/public/index.php
+
+  The root .htaccess and per-directory .htaccess files provide defense in
+  depth for subfolder installations.
+
+ROOT .htaccess:
+
+  - Options -Indexes (no directory listings)
+  - RewriteRule denies config, controllers, models, views, logs, exports,
+    scripts, and vendor directories
+  - Denies .git and .env paths
+  - FilesMatch denies .env, .git*, composer.json/lock, database.sql,
+    README.md, and .sql/.log/.md/.ini/.yml/.yaml/.bak/.old/.orig/.sh/.dist
+  - DirectoryIndex public/index.php for local convenience
+
+PUBLIC .htaccess:
+
+  - Options -Indexes
+  - DirectoryIndex index.php
+  - Denies hidden files (except .well-known)
+  - Denies .env, .sql, .log, .md, .ini, .yml, .yaml, .bak, .old, .orig, .sh,
+    .dist
+  - Adds X-Content-Type-Options, X-Frame-Options, and Referrer-Policy to
+    static assets without duplicating PHP headers
+
+PRIVATE DIRECTORY .htaccess FILES:
+
+  config/, controllers/, views/, logs/, exports/, and scripts/ each contain a
+  deny-all .htaccess. These directories must never be served.
+
+UPLOADS .htaccess:
+
+  - Disables directory listing and CGI
+  - Removes PHP handlers/types
+  - Turns the PHP engine off where supported
+  - Denies executable extensions
+
+GITIGNORE:
+
+  Ignores:
+    - config/local.php and .env files
+    - logs/* except .gitkeep and .htaccess
+    - logs/security/
+    - exports/* except .gitkeep and .htaccess
+    - public/assets/uploads/* except defense files and menu/.gitkeep
+    - vendor/, node_modules/, .vscode/, .idea/
+    - package.json and package-lock.json (project does not use npm)
+    - OS/editor artifacts and archives
+
+  This prevents accidental commits of secrets, logs, uploads, and local
+  tooling. Always run git status before committing.
+
+FILE PERMISSIONS (GUIDE):
+
+  Directories                 755
+  Regular files               644
+  config/local.php            600 (if the host allows)
+  logs/ and logs/security/    750
+  Uploaded menu images        644
+  scripts/create-admin.php    readable by the deploy user only if possible
+
+  Do not use 777. On shared hosting, use the minimum permissions that let PHP
+  read and write where required.
+
+NGINX NOTE:
+
+  .htaccess files only work on Apache. On Nginx, add equivalent rules:
+
+    location ~ ^/(config|controllers|views|logs|exports|scripts|vendor)/ {
+        deny all;
+        return 404;
+    }
+    location ~ /\.(?!well-known) { deny all; return 404; }
+    location ~* \.(sql|log|md|env|ini|yml|yaml|bak|old|orig|sh|dist)$ {
+        deny all; return 404;
+    }
+    location ~* ^/assets/uploads/.*\.(php|phtml|phar|cgi|pl|py|sh)$ {
+        deny all; return 403;
+    }
+    location /assets/uploads/ { location ~ \.php$ { deny all; } }
+
+  Also disable directory listing and pass PHP only to the PHP-FPM handler.
+
+OTHER SERVER HARDENING:
+
+  - Keep PHP, MySQL/MariaDB, Apache/Nginx, and the OS patched.
+  - Disable unused PHP functions/extensions at the hosting level where
+    possible.
+  - Set display_errors=Off, expose_php=Off, and a private error log.
+  - Limit request body size and upload size at the web-server level.
+  - Use HTTPS with a valid certificate and automatic renewal.
+  - Restrict database and SSH access by IP or hosting firewall.
+  - Remove unused subdomains, staging copies, and old backups from the
+    webroot.
+  - Do not leave .git, database dumps, composer files, or README files in the
+    public document root.
+
+
+================================================================================
+19. DATABASE SECURITY
+================================================================================
+
+WHERE: config/database.php, database.sql.
+
+CONNECTION:
+
+  - PDO with exceptions, associative fetches, and real prepared statements.
+  - Charset is set in the DSN (utf8mb4 recommended).
+  - Credentials come from config/local.php or SMEIC_* environment variables.
+  - The connection is a singleton per request.
+
+LEAST-PRIVILEGE USER:
+
+  Create a dedicated MySQL user, for example:
+
+    CREATE USER 'smeic_app'@'localhost'
+      IDENTIFIED BY 'change-this-strong-password';
+    GRANT SELECT, INSERT, UPDATE, DELETE
+      ON smeic_canteen.* TO 'smeic_app'@'localhost';
+
+  The schema migration helper runs SHOW COLUMNS and may ALTER TABLE on first
+  boot. Run the application once with the required migration privileges, then
+  reduce the account to the minimum needed. Never use root for the app.
+
+  If migrations must run automatically after every deployment, keep only the
+  specific ALTER/CREATE privileges required and review each new migration.
+
+SCHEMA-LEVEL PROTECTIONS:
+
+  - users.email UNIQUE
+  - parents.email UNIQUE
+  - parents.parent_id UNIQUE
+  - students.student_id UNIQUE
+  - canteen_staff.email and username UNIQUE
+  - orders.order_number UNIQUE
+  - orders.pickup_token UNIQUE
+  - password_resets.token CHAR(64) stores a SHA-256 hash, not the raw token
+  - token_verification_log.token VARCHAR(20) stores a truncated hash
+  - force_password_change defaults to 1 for new accounts
+  - is_active flags allow disabling accounts without deleting history
+  - audit_logs, staff_activity_log, token_verification_log, and
+    behavioral_scores provide accountability
+
+TRANSACTIONS AND LOCKS:
+
+  - Checkout: wallet row is locked FOR UPDATE, balance checked, order and items
+    inserted, wallet debited, transaction written, then commit.
+  - Transfer: parent and student wallets are locked and updated together.
+  - Cancel: order row is locked, status rechecked, refund written once.
+  - Staff/user synchronization: both rows are updated in one transaction.
+  - Password updates: users plus role table updated in one transaction.
+  - Failed operations roll back.
+
+BACKUPS:
+
+  - Back up the database and config/local.php regularly.
+  - Encrypt backups and store them off the server.
+  - Restrict backup download access; never place .sql dumps in public/.
+  - Test restore procedures.
+  - Delete old backups that contain credentials or personal data.
+  - A database backup is sensitive: it contains password hashes and personal
+    information even though passwords are not plaintext.
+
+DATA MINIMIZATION AND RETENTION:
+
+  - Collect only the student/parent data the canteen needs.
+  - Define how long orders, logs, and audit records are kept.
+  - Remove or anonymize data that is no longer required.
+  - Restrict who can query the database directly.
+
+
+================================================================================
+20. API SECURITY
+================================================================================
+
+WHERE: public/api/_bootstrap.php and every endpoint in public/api/.
+
+SHARED BOOTSTRAP:
+
+  - Loads constants, database, and helpers.
+  - Disables display_errors.
+  - Installs a JSON exception handler: HTTP 500, generic "Server error".
+  - Sends security headers.
+  - Forces Content-Type: application/json; charset=utf-8.
+  - Sends Cache-Control: no-store, private.
+  - Enforces the same session idle timeout as HTML pages.
+  - Returns HTTP 401 {"ok":false,"error":"Session expired"} when the session
+    has expired.
+
+EACH ENDPOINT MUST:
+
+  1. Require an authenticated session.
+  2. Require the correct role for the operation.
+  3. Require POST for state-changing operations.
+  4. Validate the CSRF token.
+  5. Read JSON with json_input() (1 MB limit) or validated POST fields.
+  6. Validate every value and ownership rule.
+  7. Return generic errors; never leak SQL, paths, or secrets.
+  8. Return JSON with an explicit HTTP status code.
+
+ENDPOINT SUMMARY:
+
+  update-cart.php
+    Role: student
+    Method: POST
+    CSRF: required
+    Purpose: add/update/remove own cart items
+
+  transfer-funds.php
+    Role: parent
+    Method: POST
+    CSRF: required
+    Purpose: transfer from own wallet to own linked child
+
+  check-notifications.php
+    Role: any logged-in role
+    Purpose: read own unread notifications
+
+  mark-notification-read.php
+    Role: student, parent, canteen, admin
+    Method: POST
+    CSRF: required
+    Purpose: mark own notifications read
+
+  check-pickup-reminders.php
+    Role: student, canteen, admin
+    Method: POST
+    CSRF: required
+    Purpose: trigger reminder checks for permitted orders only
+
+  mark-ready-pickup-reminder.php
+    Role: canteen, admin
+    Method: POST
+    CSRF: required
+    Purpose: send a manual reminder for a ready order
+
+  get-order-status.php
+    Role: any logged-in role
+    Purpose: read status for orders the caller is allowed to see
+
+  JSON RESPONSE SHAPE:
+
+    Success: {"ok":true, ...}
+    Failure: {"ok":false,"error":"Safe message"}
+
+  HTTP STATUS CODES:
+
+    200  success
+    400  invalid CSRF, malformed input, or validation failure
+    401  not logged in or session expired
+    403  wrong role or not allowed
+    405  wrong HTTP method
+    500  unexpected server error (generic message only)
+
+
+================================================================================
+21. DANGEROUS COMPONENTS THAT WERE REMOVED
+================================================================================
+
+REMOVED FROM PUBLIC WEB ROOT:
+
+  public/generate_hashes.php
+    A development utility that regenerated password hashes. It was directly
+    reachable over HTTP and could be abused if left on a live server.
+
+  public/clear_force_change.php
+    A debug utility that cleared force-password-change flags. It bypassed the
+    normal authentication and account policy.
+
+  Both files were deleted. The repository history was also rewritten so they
+  are not present in reachable commits.
+
+REMOVED FROM THE UI AND DOCUMENTATION:
+
+  - Demo credential hints on the login page
+  - Seed password reset hints
+  - Mail-log links shown to users
+  - Default passwords in database.sql
+  - Plaintext temporary passwords in audit logs
+  - The student self-pickup form (students cannot complete their own order)
+
+REMOVED FROM VERSION CONTROL:
+
+  - Runtime logs and debug HTML dumps
+  - Uploaded menu images (kept on disk for local demos, but not committed)
+  - .vscode/ and other local tooling
+  - The malformed package.json
+
+WHY THIS MATTERS:
+
+  A debug script in public/ is an unauthenticated backdoor. A tracked log can
+  leak session data, emails, or tokens. A default password is the fastest way
+  into a deployment. Removing these reduces the attack surface permanently.
+
+REPOSITORY HISTORY:
+
+  The public GitHub history was purged of old logs, uploads, unsafe scripts,
+  and old demo-password literals, then force-pushed. GitHub may still cache an
+  old commit by exact SHA for a period; the branch history itself is clean.
+  For complete server-side removal of cached objects, contact GitHub Support.
+  Always assume that anything ever pushed publicly may have been copied.
+
+
+================================================================================
+22. SECURITY TESTING AND VERIFICATION
+================================================================================
+
+AUTOMATED LIVE TEST HARNESS:
+
+  A disposable test harness exercises the running application end to end. It
+  created temporary parent/student/staff accounts, ran the scenarios below,
+  and deleted its test data afterwards.
+
+  RESULT: 95 checks passed, 0 failed.
+
+  COVERAGE:
+
+    Student
+      - Login and all student pages
+      - Cart add/update/remove
+      - Checkout creates an order and debits the wallet
+      - Order tracking and token page
+      - Feedback on own completed order
+      - Self-pickup blocked
+
+    Canteen manager
+      - Login and all canteen pages
+      - Accept -> ready -> verify token -> picked_up lifecycle
+      - Wrong pickup token rejected
+      - Manual pickup reminder
+      - Cancel and refund
+      - Staff create, update, disable, enable, delete
+      - Users-table synchronization for staff
+      - Disabled staff cannot log in
+      - Menu create/delete
+      - Daily special valid/invalid expiry
+      - PHP upload rejected by MIME validation
+      - Planted PHP in uploads not served
+
+    Parent
+      - Login and all parent pages
+      - Transfer funds to own child
+      - Preferences for an available item
+
+    Admin
+      - Login and all admin pages
+      - CSV export and invalid export kind
+      - Student create and soft delete
+      - Parent create and users-row synchronization
+      - Wallet top-up
+      - CSV formula injection neutralized
+
+    Security
+      - Forgot-password flow
+      - Reset token issued, single use, password updated in both tables
+      - Login with the new password
+      - Login throttling locks after repeated failures
+      - Original force_password_change flags unchanged
+      - Wrong CSRF token rejected
+      - Missing session returns 401 for API
+      - Idle timeout redirects HTML and returns 401 JSON
+
+  The harness is intentionally kept outside the repository and is not part of
+  production. Do not commit test accounts or test data.
+
+PHP LINT:
+
+  Run:
+
+    php -l config/functions.php
+    php -l controllers/AuthController.php
+    ...
+
+  Or lint every PHP file:
+
+    find . -name "*.php" -not -path "./vendor/*" -print0 \
+      | xargs -0 -n1 php -l
+
+  On Windows PowerShell:
+
+    Get-ChildItem -Recurse -Filter *.php |
+      ForEach-Object { php -l $_.FullName }
+
+  The final pass reported no syntax errors.
+
+MANUAL SECURITY CHECKLIST:
+
+  [ ] Home page loads over HTTP and HTTPS
+  [ ] HTTP redirects to HTTPS when FORCE_HTTPS=1
+  [ ] Login works for all four roles
+  [ ] Wrong password shows a generic message
+  [ ] Repeated failures trigger lockout
+  [ ] Disabled staff cannot log in
+  [ ] Force-password-change users are redirected
+  [ ] Student cannot open another student's order/token
+  [ ] Parent cannot transfer to an unlinked student
+  [ ] Staff without permission cannot verify tokens
+  [ ] CSRF token missing/wrong returns an error
+  [ ] GET request to a POST-only action returns 405
+  [ ] API returns 401 after idle timeout
+  [ ] Upload of a .php file is rejected
+  [ ] Planted .php in uploads returns 403
+  [ ] /config/, /logs/, /.git/ return 403/404
+  [ ] CSV export is admin-only and formula cells are prefixed
+  [ ] Error pages do not reveal paths or SQL
+  [ ] Reset link expires and cannot be reused
+  [ ] Reset link works for admin, parent, and canteen accounts
+
+
+================================================================================
+23. DEPLOYMENT CHECKLIST (XAMPP AND CPANEL)
+================================================================================
+
+LOCAL XAMPP:
+
+  1. Copy config/local.example.php to config/local.php.
+  2. Set app_env to local.
+  3. Set database credentials for your local MySQL.
+  4. Optionally set mail_driver to log for testing reset links.
+  5. Import database.sql into a new database.
+  6. Run:
+       C:\xampp\php\php.exe scripts/create-admin.php \
+         --email=admin@example.com
+  7. Optionally create the canteen manager:
+       C:\xampp\php\php.exe scripts/create-admin.php --role=canteen \
+         --email=manager@example.com --name="Canteen Manager"
+  8. Open http://localhost/SMEIC/public/index.php.
+  9. Verify the security checks in section 22.
+
+  On XAMPP, config/local.php is local-only and ignored by Git. Do not deploy
+  the local database or local credentials to production.
+
+CPANEL / SHARED HOSTING:
+
+  1. Create a MySQL database and a dedicated database user.
+  2. Upload the project outside the public document root if possible.
+  3. Point the domain or subdomain document root at the public/ folder.
+     If the host forces a single document root, place the project in a
+     subfolder and rely on the root .htaccess rules; test every private path.
+  4. Ensure PHP 8.0+ is selected. The code was tested on PHP 8.5.
+  5. Create config/local.php with production values:
+       app_env       => 'production'
+       base_url      => 'https://canteen.example.com'
+       force_https   => true (after SSL works)
+       db_*          => real credentials
+       mail_driver   => 'mail'
+       mail_from     => a real address on your domain
+  6. Set permissions:
+       config/local.php 600 if possible
+       logs/, logs/security/ 750
+       uploads/menu/ 755, files 644
+  7. Import the schema.
+  8. Run scripts/create-admin.php from SSH or the host's terminal.
+     If the host has no CLI, run it through a temporary protected script and
+     delete that script immediately; never expose it publicly.
+  9. Install a valid TLS certificate and confirm HTTPS.
+ 10. Set FORCE_HTTPS=1 and test the redirect.
+ 11. Configure SPF, DKIM, and DMARC for the sending domain so reset emails are
+     delivered and not spoofed.
+ 12. Disable directory listing and confirm .htaccess is honored.
+ 13. Delete staging copies, old backups, and unused scripts from the webroot.
+ 14. Run the manual checklist from section 22.
+ 15. Schedule database backups and log rotation.
+
+POST-DEPLOY VERIFICATION URLS:
+
+  https://your-domain/                  -> application
+  https://your-domain/config/           -> 403 or 404
+  https://your-domain/logs/             -> 403 or 404
+  https://your-domain/.git/             -> 403 or 404
+  https://your-domain/database.sql      -> 403 or 404
+  https://your-domain/README.md         -> 403 or 404
+  https://your-domain/assets/uploads/   -> no directory listing
+  https://your-domain/assets/uploads/menu/security-test.php -> 403
+
+  Also check response headers with:
+
+    curl -I https://your-domain/
+
+  Confirm HSTS, CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy,
+  and Permissions-Policy are present exactly once.
+
+PRODUCTION DO NOTS:
+
+  - Do not use APP_ENV=local.
+  - Do not use the mail-log driver.
+  - Do not use root as the database user.
+  - Do not ship default or demo passwords.
+  - Do not import demo data.
+  - Do not leave .git, .env, .sql, logs, or README files in public/.
+  - Do not enable FORCE_HTTPS before the certificate works.
+  - Do not use 777 permissions.
+  - Do not commit config/local.php or real customer data.
+
+
+================================================================================
+24. INCIDENT RESPONSE
+================================================================================
+
+IF YOU SUSPECT A COMPROMISE:
+
+  1. PRESERVE EVIDENCE
+     - Do not delete logs immediately.
+     - Copy logs/php_error.log, logs/security.log, logs/app.log, web-server
+       logs, and relevant database audit rows to secure storage.
+     - Record the time, what you observed, and who accessed the system.
+
+  2. CONTAIN
+     - Put the site in maintenance mode or take it offline if data is actively
+       being lost.
+     - Disable compromised accounts (is_active=0) and change the manager
+       account if needed.
+     - Block attacking IPs at the firewall or hosting panel.
+     - Revoke database and mail credentials if they may be exposed.
+     - If session theft is suspected, invalidate all sessions by deleting the
+       PHP session files or changing the session name.
+
+  3. ERADICATE
+     - Identify the entry point: weak password, stolen session, upload,
+       vulnerable dependency, exposed backup, or server compromise.
+     - Remove malicious files, scripts, users, and database rows.
+     - Patch the vulnerability before restoring service.
+     - Rotate every secret that could have been exposed.
+
+  4. RECOVER
+     - Restore from a known-good backup if integrity is uncertain.
+     - Re-run the deployment checklist and security tests.
+     - Force password resets for affected accounts.
+     - Monitor closely for recurrence.
+
+  5. REVIEW
+     - Write a short incident report: timeline, impact, root cause, fix, and
+       preventive actions.
+     - Update this document and the code if a control was missing.
+     - Notify affected users and authorities if required by law or policy.
+
+EMERGENCY CONTACTS:
+
+  - Hosting provider support (server, DNS, TLS, backups)
+  - Database administrator
+  - School data protection officer / administration
+  - Security reviewer or developer
+
+USEFUL COMMANDS:
+
+  # Invalidate all PHP sessions on a single server (adjust the path):
+  rm -f /path/to/php/sessions/sess_*
+
+  # Check for unexpected PHP files in uploads:
+  find public/assets/uploads -type f -name "*.php" -o -name "*.phtml"
+
+  # Check recent modified files (Linux):
+  find . -type f -mtime -2 -not -path "./.git/*" -not -path "./vendor/*"
+
+  # Review failed logins:
+  grep "login.failed" logs/security.log | tail -50
+
+  # Review application errors:
+  tail -100 logs/php_error.log
+
+
+================================================================================
+25. KNOWN LIMITATIONS AND FUTURE IMPROVEMENTS
+================================================================================
+
+  1. CSP ALLOWS INLINE/EVAL
+     Tailwind CDN and inline handlers require 'unsafe-inline' and
+     'unsafe-eval'. Self-host assets and adopt nonce-based CSP to remove them.
+
+  2. FILE-BACKED RATE LIMITING
+     Limits are per server and do not coordinate across multiple instances.
+     Use Redis, Memcached, or an edge WAF for multi-server deployments.
+
+  3. NO TWO-FACTOR AUTHENTICATION
+     Admin and canteen accounts would benefit from TOTP. Add it before exposing
+     the application to the public internet at scale.
+
+  4. NO GLOBAL SESSION REVOCATION UI
+     There is no "log out all devices" button. Administrators must clear
+     server-side session files or change the session name.
+
+  5. BCRYPT 72-BYTE LIMIT
+     Passwords longer than 72 bytes are truncated by bcrypt. Use a passphrase
+     under 72 bytes or add a pre-hash scheme in a future version.
+
+  6. LOGIN TIMING DIFFERENCES
+     Generic messages prevent direct enumeration, but bcrypt only runs for
+     existing accounts. Very precise timing analysis may still distinguish
+     accounts. Rate limiting reduces the practical risk.
+
+  7. SHARED-HOSTING DEPENDENCE ON .HTACCESS
+     Apache honors the rules; Nginx and some panels do not. Always point the
+     document root at public/ and add server-level rules on non-Apache hosts.
+
+  8. UPLOADS SERVED FROM THE SAME ORIGIN
+     A malicious image cannot execute PHP, but it is still served from the app
+     domain. Consider a separate upload domain and image re-encoding.
+
+  9. NO MALWARE SCANNING
+     Uploaded images are validated as images but not scanned for malware.
+
+  10. AUDIT LOGS ARE NOT TAMPER-EVIDENT
+      A database administrator can modify audit_logs. Ship logs to an external
+      append-only system for high-assurance auditing.
+
+  11. EMAIL SECURITY DEPENDS ON DNS
+      Reset email delivery and anti-spoofing require SPF, DKIM, and DMARC.
+      The application cannot guarantee inbox delivery by itself.
+
+  12. NO AUTOMATED DEPENDENCY UPDATES
+      PHP, MySQL, Apache, and Composer packages must be patched by the
+      operator. Enable Dependabot or a maintenance schedule.
+
+  13. DATA RETENTION IS POLICY-DRIVEN
+      The code does not automatically delete old orders, logs, or inactive
+      accounts. Define and enforce a retention policy.
+
+  14. GITHUB CACHE
+      Old public commits may remain addressable by exact SHA after a history
+      rewrite. Contact GitHub Support for server-side cache removal if needed.
+
+
+================================================================================
+26. REPORTING A VULNERABILITY
+================================================================================
+
+If you find a security issue in SMEIC:
+
+  1. Do not open a public GitHub issue with exploit details.
+  2. Contact the maintainers privately. Replace this placeholder with a real
+     monitored address before publishing:
+       security-contact@your-domain.example
+  3. Include:
+       - affected version or commit
+       - steps to reproduce
+       - impact (data, money, availability)
+       - any suggested fix
+  4. Allow reasonable time for a fix before public disclosure.
+  5. Do not access, modify, or exfiltrate other users' data while testing.
+  6. Do not run destructive tests against production.
+
+If GitHub Security Advisories are enabled, use the repository's "Report a
+vulnerability" form instead of email.
+
+FOR DEPLOYERS:
+
+  - Keep this contact information current.
+  - Monitor the inbox.
+  - Have a process for triage, fixes, and user notification.
+  - Credit reporters if they wish.
+
+
+================================================================================
+27. QUICK REFERENCE TABLES
+================================================================================
+
+SECURITY CONSTANTS (config/constants.php):
+
+  CONSTANT                       VALUE             PURPOSE
+  -----------------------------  ----------------  --------------------------
+  SESSION_NAME                   SMEIC_SESSID      Cookie name
+  SESSION_LIFETIME               4 hours           Cookie lifetime
+  SESSION_IDLE_TIMEOUT           1 hour            Inactivity limit
+  SESSION_REGENERATE_INTERVAL    30 minutes        Session ID rotation
+  PASSWORD_MIN_LENGTH            12                Minimum password length
+  PASSWORD_MAX_LENGTH            128               Maximum password length
+  PASSWORD_HASH_COST             12                bcrypt cost
+  LOGIN_MAX_ATTEMPTS             5                 Account failures
+  LOGIN_LOCKOUT_SECONDS          900               Account lock (15 min)
+  LOGIN_IP_MAX_ATTEMPTS          20                IP failures
+  LOGIN_IP_WINDOW_SECONDS        3600              IP window (1 hour)
+  PASSWORD_RESET_MAX_REQUESTS    3                 Reset requests/hour
+  PASSWORD_RESET_WINDOW_SECONDS  3600              Reset window (1 hour)
+  PASSWORD_RESET_TOKEN_TTL       3600              Reset token life (1 hour)
+  TOKEN_LENGTH                   6                 Pickup token digits
+  TOKEN_EXPIRY_HOURS             24                Pickup token life
+  TOKEN_VERIFY_MAX_ATTEMPTS      5                 Verification attempts
+  TOKEN_VERIFY_LOCKOUT_SECONDS   900               Verification lock (15 min)
+  PICKUP_REMINDER_AFTER          180               Reminder delay (3 min)
+  PICKUP_REMINDER_MAX            3                 Max automatic reminders
+
+SECURITY-RELEVANT FILES:
+
+  config/constants.php          Constants and environment loading
+  config/functions.php          Sessions, CSRF, roles, passwords, rate limits
+  config/database.php           PDO connection and migrations
+  config/local.php              Local secrets (git-ignored)
+  config/local.example.php      Safe configuration template
+  public/index.php              Front controller, headers, idle timeout
+  public/api/_bootstrap.php     API bootstrap and JSON error handling
+  controllers/AuthController.php    Login, logout, password change/reset
+  controllers/AdminController.php   Admin CRUD, exports, audit
+  controllers/CanteenController.php Orders, staff, menu, uploads, tokens
+  controllers/StudentController.php Checkout, ownership, feedback
+  controllers/ParentController.php  Transfers, preferences, children
+  scripts/create-admin.php      CLI account installer
+  database.sql                  Schema, constraints, seed hashes
+  .htaccess                     Root private-path protection
+  public/.htaccess              Public hardening and static headers
+  public/assets/uploads/.htaccess   No PHP execution in uploads
+  logs/.htaccess                Deny log access
+  .gitignore                    Secrets, logs, uploads, tooling
+
+SECURITY EVENT NAMES:
+
+  login.success
+  login.failed
+  login.locked
+  login.invalid_length
+  logout
+  session.idle_timeout
+  password_reset.requested
+  password_reset.rate_limited
+  password_reset.completed
+
+HTTP STATUS CODES USED FOR SECURITY:
+
+  400  invalid input, invalid CSRF, bad request
+  401  not authenticated or session expired
+  403  wrong role, not allowed, forbidden file
+  405  wrong HTTP method (POST required)
+  500  unexpected server error (generic message)
+
+SECURITY DOS AND DON'TS:
+
+  DO
+    - Use HTTPS everywhere in production.
+    - Use a dedicated database user with minimal privileges.
+    - Keep config/local.php outside version control and restrict its perms.
+    - Run scripts/create-admin.php to create the first real accounts.
+    - Review logs/security.log and logs/php_error.log regularly.
+    - Back up and test restore procedures.
+    - Patch PHP, MySQL, Apache, and dependencies.
+    - Run the manual checklist after every deployment.
+    - Rotate secrets after staff changes or suspected exposure.
+    - Use a WAF/CDN for public, high-traffic deployments.
+
+  DON'T
+    - Don't commit config/local.php, logs, uploads, or database dumps.
+    - Don't use default or demo passwords.
+    - Don't use APP_ENV=local in production.
+    - Don't use the mail-log driver in production.
+    - Don't use root for the application database user.
+    - Don't trust hidden fields, client-side checks, or the role in a form.
+    - Don't disable CSRF checks "temporarily".
+    - Don't serve uploads with PHP execution enabled.
+    - Don't expose .git, .env, .sql, README, or logs in the webroot.
+    - Don't log passwords, tokens, or session IDs.
+    - Don't enable FORCE_HTTPS before the certificate works.
+    - Don't assume .htaccess works on Nginx; add server-level rules.
+
+
+================================================================================
+28. GLOSSARY
+================================================================================
+
+AUTHENTICATION
+  Proving who you are. SMEIC uses an identifier and password.
+
+AUTHORIZATION
+  Deciding what an authenticated user may do. SMEIC uses roles and ownership
+  checks.
+
+BCRYPT
+  A slow, salted password hashing algorithm designed for password storage.
+
+CSRF
+  Cross-Site Request Forgery. An attack that makes a logged-in browser send an
+  unwanted request. Prevented with per-session tokens.
+
+CSP
+  Content Security Policy. A browser rule set that limits which scripts,
+  styles, images, and frames may load.
+
+HASH
+  A one-way fingerprint of data. Passwords and reset tokens are stored as
+  hashes, not plaintext.
+
+HSTS
+  HTTP Strict Transport Security. Tells browsers to use HTTPS for future
+  requests to the site.
+
+HTTPONLY
+  A cookie flag that prevents JavaScript from reading the cookie.
+
+IDOR
+  Insecure Direct Object Reference. Accessing another user's record by changing
+  an ID in the URL. Prevented by ownership checks.
+
+LEAST PRIVILEGE
+  Giving every user, process, and database account only the access it needs.
+
+MIME TYPE
+  The real content type of a file (for example image/jpeg). Used to reject
+  disguised uploads.
+
+PDO
+  PHP Data Objects. The database layer used with prepared statements.
+
+PREPARED STATEMENT
+  A SQL query with placeholders. The database treats user values as data, not
+  code, preventing SQL injection.
+
+RATE LIMITING
+  Restricting how many attempts an identity may make in a time window.
+
+RBAC
+  Role-Based Access Control. Permissions are tied to roles such as admin,
+  student, parent, and canteen.
+
+SALT
+  Random data added to a password before hashing so identical passwords do not
+  produce identical hashes.
+
+SAMESITE
+  A cookie attribute that limits when the browser sends the cookie on
+  cross-site requests.
+
+SESSION FIXATION
+  An attack where someone plants a known session ID before login. Prevented by
+  regenerating the session ID after authentication.
+
+SESSION HIJACKING
+  Stealing a session cookie to act as another user. Reduced with HttpOnly,
+  Secure, SameSite, timeouts, and ID rotation.
+
+SHA-256
+  A fast cryptographic hash used for reset-token storage and log identifiers.
+  It is not used for passwords; bcrypt is used for passwords.
+
+SQL INJECTION
+  Injecting SQL through unvalidated input. Prevented with prepared statements.
+
+XSS
+  Cross-Site Scripting. Injecting script into a page viewed by another user.
+  Prevented primarily with output escaping and CSP.
+
+TOKEN
+  A random value used to prove possession (reset link) or to authorize a
+  pickup (6-digit code).
+
+TRANSACTION
+  A database operation that either fully succeeds or fully rolls back.
+
+ROW LOCK
+  A database lock (SELECT ... FOR UPDATE) that prevents two requests from
+  changing the same wallet or order at the same time.
+
+WAF
+  Web Application Firewall. An edge service that filters malicious traffic.
+
+ZERO-DAY
+  A vulnerability with no available patch at the time of discovery.
+
+
+================================================================================
+END OF DOCUMENT
+================================================================================
+
+Keep this document updated whenever a security control, constant, endpoint,
+or deployment step changes. Security is a process, not a one-time task.
