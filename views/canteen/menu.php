@@ -77,7 +77,7 @@
                         <a class="btn btn-secondary btn-sm" href="?action=canteen/menu&edit=<?= e($i['id']) ?>">Edit</a>
                         <form method="post" action="<?= e(url('index.php?action=canteen/menu-delete')) ?>" class="inline" onsubmit="return confirmAction('Delete this item?')">
                             <?= csrf_field() ?><input type="hidden" name="id" value="<?= e($i['id']) ?>">
-                            <button class="btn btn-danger btn-sm">×</button>
+                            <button class="btn btn-danger btn-sm" aria-label="Delete <?= e($i['name']) ?>" title="Delete item"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 7h16M9 7V4.8A1.8 1.8 0 0110.8 3h2.4A1.8 1.8 0 0115 4.8V7m-9 0l.8 12.2A1.8 1.8 0 008.6 21h6.8a1.8 1.8 0 001.8-1.8L18 7M10 11v6M14 11v6"/></svg></button>
                         </form>
                     </div>
                 </div>

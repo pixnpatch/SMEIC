@@ -1,21 +1,24 @@
 <?php
-$user = current_user();
-$role = $user['role'] ?? '';
-$current = $_GET['action'] ?? '';
+if (($__layout__ ?? 'main') === 'blank') {
+    return;
+}
+$sbUser = current_user();
+$sbRole = $sbUser['role'] ?? '';
+$sbCurrent = $_GET['action'] ?? '';
 
-$settingsExpanded = [
+$sbSettingsExpanded = [
     'student' => ['student/settings/profile', 'student/settings/password', 'student/settings/track-order', 'student/settings/transactions', 'student/settings/token'],
     'parent'  => ['parent/settings/profile', 'parent/settings/notifications', 'parent/settings/password'],
     'canteen' => ['canteen/settings/profile', 'canteen/settings/staff', 'canteen/settings/password'],
     'admin'   => ['admin/settings/topup', 'admin/settings/transactions', 'admin/settings/reports', 'admin/settings/audit', 'admin/settings/password'],
 ];
 
-$settingsOpen = false;
-foreach ($settingsExpanded[$role] ?? [] as $needle) {
-    if (str_starts_with($current, $needle)) { $settingsOpen = true; break; }
+$sbSettingsOpen = false;
+foreach ($sbSettingsExpanded[$sbRole] ?? [] as $sbNeedle) {
+    if (str_starts_with($sbCurrent, $sbNeedle)) { $sbSettingsOpen = true; break; }
 }
 
-$menus = [
+$sbMenus = [
     'admin' => [
         ['admin/dashboard', 'Dashboard', 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6'],
         ['admin/students', 'Students', 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z'],
@@ -44,22 +47,29 @@ $menus = [
     ],
 ];
 
-$sidebarItems = $menus[$role] ?? [];
+$sbItems = $sbMenus[$sbRole] ?? [];
 ?>
-<aside id="sidebar" class="sidebar">
+<aside id="sidebar" class="sidebar" aria-label="Main navigation">
+    <div class="sidebar-head">
+        <span class="sidebar-kicker"><?= e($sbRole ? ucfirst($sbRole) . ' workspace' : 'Workspace') ?></span>
+        <button type="button" id="sidebarClose" class="sidebar-close" aria-label="Close navigation menu">
+            <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+    </div>
+
     <nav>
-        <?php foreach ($sidebarItems as $it):
-            $href = url('index.php?action=' . $it[0]);
-            $active = str_starts_with($current, $it[0]) || ($current === '' && $it[0] === ($role . '/dashboard'));
+        <?php foreach ($sbItems as $sbIt):
+            $sbHref = url('index.php?action=' . $sbIt[0]);
+            $sbActive = str_starts_with($sbCurrent, $sbIt[0]) || ($sbCurrent === '' && $sbIt[0] === ($sbRole . '/dashboard'));
         ?>
-            <a href="<?= e($href) ?>" class="sidebar-link <?= $active ? 'active' : '' ?>">
-                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="<?= e($it[2]) ?>"/></svg>
-                <span class="link-label"><?= e($it[1]) ?></span>
+            <a href="<?= e($sbHref) ?>" class="sidebar-link <?= $sbActive ? 'active' : '' ?>"<?= $sbActive ? ' aria-current="page"' : '' ?>>
+                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="<?= e($sbIt[2]) ?>"/></svg>
+                <span class="link-label"><?= e($sbIt[1]) ?></span>
             </a>
         <?php endforeach; ?>
 
         <?php
-        $settingsLinks = [
+        $sbSettingsLinks = [
             'admin' => [
                 ['admin/settings/topup', 'Wallet Top-up'],
                 ['admin/settings/transactions', 'Transactions'],
@@ -85,25 +95,42 @@ $sidebarItems = $menus[$role] ?? [];
                 ['canteen/settings/password', 'Change Password'],
             ],
         ];
-        $settingsId = 'settings-group-' . $role;
+        $sbSettingsId = 'settings-group-' . $sbRole;
         ?>
-        <div class="sidebar-settings <?= $settingsOpen ? 'open' : '' ?>" data-settings-group>
-            <button type="button" class="sidebar-settings-toggle" aria-expanded="<?= $settingsOpen ? 'true' : 'false' ?>" aria-controls="<?= e($settingsId) ?>">
+        <div class="sidebar-settings <?= $sbSettingsOpen ? 'open' : '' ?>" data-settings-group>
+            <button type="button" class="sidebar-settings-toggle" aria-expanded="<?= $sbSettingsOpen ? 'true' : 'false' ?>" aria-controls="<?= e($sbSettingsId) ?>">
                 <span class="sidebar-settings-left">
-                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317a1.75 1.75 0 012.35 0l.71.609a1.75 1.75 0 002.43 0l.71-.61a1.75 1.75 0 012.35 0l1.003 1.004a1.75 1.75 0 010 2.475l-.61.71a1.75 1.75 0 000 2.43l.61.71a1.75 1.75 0 010 2.475l-1.003 1.004a1.75 1.75 0 01-2.35 0l-.71-.61a1.75 1.75 0 00-2.43 0l-.71.61a1.75 1.75 0 01-2.35 0l-1.003-1.004a1.75 1.75 0 010-2.475l.61-.71a1.75 1.75 0 000-2.43l-.61-.71a1.75 1.75 0 010-2.475l1.003-1.004zM12 15.25a3.25 3.25 0 100-6.5 3.25 3.25 0 000 6.5z"/></svg>
+                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10.325 4.317a1.75 1.75 0 012.35 0l.71.609a1.75 1.75 0 002.43 0l.71-.61a1.75 1.75 0 012.35 0l1.003 1.004a1.75 1.75 0 010 2.475l-.61.71a1.75 1.75 0 000 2.43l.61.71a1.75 1.75 0 010 2.475l-1.003 1.004a1.75 1.75 0 01-2.35 0l-.71-.61a1.75 1.75 0 00-2.43 0l-.71.61a1.75 1.75 0 01-2.35 0l-1.003-1.004a1.75 1.75 0 010-2.475l.61-.71a1.75 1.75 0 000-2.43l-.61-.71a1.75 1.75 0 010-2.475l1.003-1.004zM12 15.25a3.25 3.25 0 100-6.5 3.25 3.25 0 000 6.5z"/></svg>
                     <span class="link-label">Settings</span>
                 </span>
                 <svg class="sidebar-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 10.94l3.71-3.71a.75.75 0 111.06 1.06l-4.24 4.24a.75.75 0 01-1.06 0L5.21 8.29a.75.75 0 01.02-1.08z" clip-rule="evenodd"/></svg>
             </button>
-            <div id="<?= e($settingsId) ?>" class="sidebar-settings-panel" role="region" aria-label="Settings submenu">
-                <?php foreach ($settingsLinks[$role] ?? [] as $link):
-                    $isActive = str_starts_with($current, $link[0]);
+            <div id="<?= e($sbSettingsId) ?>" class="sidebar-settings-panel" role="region" aria-label="Settings submenu">
+                <?php foreach ($sbSettingsLinks[$sbRole] ?? [] as $sbLink):
+                    $sbIsActive = str_starts_with($sbCurrent, $sbLink[0]);
                 ?>
-                    <a href="<?= e(url('index.php?action=' . $link[0])) ?>" class="sidebar-sublink <?= $isActive ? 'active' : '' ?>"><?= e($link[1]) ?></a>
+                    <a href="<?= e(url('index.php?action=' . $sbLink[0])) ?>" class="sidebar-sublink <?= $sbIsActive ? 'active' : '' ?>"<?= $sbIsActive ? ' aria-current="page"' : '' ?>><?= e($sbLink[1]) ?></a>
                 <?php endforeach; ?>
             </div>
         </div>
     </nav>
+
+    <div class="sidebar-foot">
+        <?php if ($sbUser): ?>
+            <div class="sidebar-user">
+                <span class="avatar" aria-hidden="true"><?= e(strtoupper(substr($sbUser['name'], 0, 1))) ?></span>
+                <span class="sidebar-user-info">
+                    <span class="sidebar-user-name"><?= e($sbUser['name']) ?></span>
+                    <span class="sidebar-user-role"><?= e($sbRole) ?></span>
+                </span>
+            </div>
+            <a href="<?= e(url('index.php?action=logout')) ?>" class="sidebar-logout">
+                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                Sign out
+            </a>
+        <?php endif; ?>
+        <p class="sidebar-foot-note">SMEIC &middot; School Canteen Platform</p>
+    </div>
 </aside>
 
 <main class="app-content">

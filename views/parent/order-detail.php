@@ -3,7 +3,7 @@
         <h1 class="page-title">Order Detail</h1>
         <p class="page-subtitle"><?= e($order['order_number']) ?></p>
     </div>
-    <a class="btn btn-secondary" href="<?= e(url('index.php?action=parent/child-orders')) ?>">← Back</a>
+    <a class="btn btn-secondary" href="<?= e(url('index.php?action=parent/child-orders')) ?>"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M15 19l-7-7 7-7"/></svg>Back</a>
 </div>
 
 <div class="card mb-4">

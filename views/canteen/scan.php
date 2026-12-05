@@ -3,7 +3,7 @@
         <h1 class="page-title">Token Verification</h1>
         <p class="page-subtitle">Verify a student's pickup token</p>
     </div>
-    <a class="btn btn-secondary" href="<?= e(url('index.php?action=canteen/orders')) ?>">← Back to orders</a>
+    <a class="btn btn-secondary" href="<?= e(url('index.php?action=canteen/orders')) ?>"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M15 19l-7-7 7-7"/></svg>Back to orders</a>
 </div>
 
 <?php if (!empty($msg)): ?><div class="mb-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-start gap-3"><svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg><div><?= e($msg) ?></div></div><?php endif; ?>
@@ -35,8 +35,8 @@
             <div class="flex gap-2"><span class="badge bg-indigo-100 text-indigo-700">2</span> Student opens <code class="bg-slate-100 px-1 rounded">My Token</code> page in their account.</div>
             <div class="flex gap-2"><span class="badge bg-indigo-100 text-indigo-700">3</span> They show the 6-digit token to the canteen staff.</div>
             <div class="flex gap-2"><span class="badge bg-indigo-100 text-indigo-700">4</span> Staff enters the 6-digit code above.</div>
-            <div class="flex gap-2"><span class="badge bg-emerald-100 text-emerald-700">✓</span> Order is marked as picked up.</div>
-            <div class="flex gap-2"><span class="badge bg-amber-100 text-amber-700">!</span> Tokens expire after <?= e(TOKEN_EXPIRY_HOURS) ?> hours. Rate-limited to <?= e(TOKEN_VERIFY_MAX_ATTEMPTS) ?> attempts per 15 min.</div>
+            <div class="flex gap-2"><span class="badge bg-emerald-100 text-emerald-700"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 12.5l4 4 10-10"/></svg></span> Order is marked as picked up.</div>
+            <div class="flex gap-2"><span class="badge bg-amber-100 text-amber-700"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 7.5v5M12 16.5h.01"/></svg></span> Tokens expire after <?= e(TOKEN_EXPIRY_HOURS) ?> hours. Rate-limited to <?= e(TOKEN_VERIFY_MAX_ATTEMPTS) ?> attempts per 15 min.</div>
         </div>
     </div>
 </div>

@@ -7,7 +7,7 @@
 
 <?php if (!empty($msg)): ?><div class="mb-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800"><?= e($msg) ?></div><?php endif; ?>
 
-<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
     <div class="card">
         <div class="card-header">
             <div class="flex items-center gap-3">
@@ -49,7 +49,7 @@
                         <div class="text-xs text-slate-400"><?= e(dt_fmt($r['preference_date'] . ' 00:00:00', 'd M Y')) ?></div>
                     </div>
                     <span class="badge <?= $r['is_seen'] ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700' ?>">
-                        <?= $r['is_seen'] ? '✓ Seen' : 'Pending' ?>
+                        <?php if ($r['is_seen']): ?><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 12.5l4 4 10-10"/></svg>Seen<?php else: ?>Pending<?php endif; ?>
                     </span>
                 </div>
             <?php endforeach; endif; ?>

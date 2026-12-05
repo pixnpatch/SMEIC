@@ -25,7 +25,7 @@
                     <?php
                         $sp = db()->prepare("SELECT * FROM daily_specials WHERE menu_item_id=? AND is_active=1 AND expires_at > NOW()");
                         $sp->execute([$i['id']]);
-                        if ($sp->fetch()) echo '<span class="badge bg-amber-100 text-amber-800">★ Special</span>';
+                        if ($sp->fetch()) echo '<span class="badge bg-amber-100 text-amber-800"><svg fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.45 4.96 5.48.8-3.97 3.86.94 5.46L12 16.1l-4.9 2.58.94-5.46-3.97-3.86 5.48-.8L12 3.6z"/></svg>Special</span>';
                     ?>
                 </div>
             </div>

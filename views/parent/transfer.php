@@ -3,15 +3,15 @@
         <h1 class="page-title">Transfer Funds</h1>
         <p class="page-subtitle">Send money to your child's wallet</p>
     </div>
-    <a class="btn btn-secondary" href="<?= e(url('index.php?action=parent/dashboard')) ?>">← Dashboard</a>
+    <a class="btn btn-secondary" href="<?= e(url('index.php?action=parent/dashboard')) ?>"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M15 19l-7-7 7-7"/></svg>Dashboard</a>
 </div>
 
 <?php if (!empty($msg)): ?><div class="mb-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800"><?= e($msg) ?></div><?php endif; ?>
 <?php if (!empty($err)): ?><div class="mb-4 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700"><?= e($err) ?></div><?php endif; ?>
 
-<div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+<div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
     <div class="md:col-span-1">
-        <div class="kpi-card kpi-indigo h-full">
+        <div class="kpi-card kpi-indigo">
             <div class="kpi-label">Available Balance</div>
             <div class="kpi-value"><?= e(money((float)$parent['wallet_balance'])) ?></div>
             <div class="kpi-sub">Your wallet</div>

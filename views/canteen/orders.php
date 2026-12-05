@@ -41,7 +41,7 @@
                         <span class="num text-sm font-bold bg-slate-100 text-slate-800 px-2.5 py-1 rounded"><?= e($o['order_number']) ?></span>
                         <span class="badge badge-<?= e($o['status']) ?>"><?= e(ucfirst(str_replace('_',' ',$o['status']))) ?></span>
                         <?php if (!empty($o['prepared_time_minutes'])): ?>
-                            <span class="badge bg-slate-100 text-slate-700">⏱ <?= e($o['prepared_time_minutes']) ?> min</span>
+                            <span class="badge bg-slate-100 text-slate-700"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-width="1.8"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 7.5V12l3 2"/></svg><?= e($o['prepared_time_minutes']) ?> min</span>
                         <?php endif; ?>
                     </div>
                     <div class="mt-2 flex items-center gap-2">
@@ -76,23 +76,23 @@
                         <?= csrf_field() ?>
                         <input type="hidden" name="id" value="<?= e($o['id']) ?>">
                         <div class="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden">
-                            <span class="px-2 text-xs text-slate-500 bg-slate-50">⏱</span>
+                            <span class="px-2 inline-flex items-center text-slate-500 bg-slate-50"><svg style="width:0.85rem;height:0.85rem" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-width="1.8"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 7.5V12l3 2"/></svg></span>
                             <input type="number" name="prep_time" value="10" min="1" class="w-16 !py-1.5 !px-1 text-center text-sm border-0 focus:ring-0 focus:outline-none" title="Prep time (min)">
                             <span class="px-2 text-xs text-slate-500 bg-slate-50">min</span>
                         </div>
-                        <button class="btn btn-primary btn-sm">✓ Accept</button>
+                        <button class="btn btn-primary btn-sm"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M5 12.5l4 4 10-10"/></svg>Accept</button>
                     </form>
                 <?php endif; ?>
                 <?php if (in_array($o['status'], ['accepted','preparing'], true)): ?>
                     <form method="post" action="<?= e(url('index.php?action=canteen/mark-ready')) ?>">
                         <?= csrf_field() ?><input type="hidden" name="id" value="<?= e($o['id']) ?>">
-                        <button class="btn btn-success btn-sm">✓ Mark Ready</button>
+                        <button class="btn btn-success btn-sm"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M5 12.5l4 4 10-10"/></svg>Mark Ready</button>
                     </form>
                 <?php endif; ?>
                 <?php if ($o['status'] === 'ready'): ?>
                     <form method="post" action="<?= e(url('index.php?action=canteen/mark-pickedup')) ?>">
                         <?= csrf_field() ?><input type="hidden" name="id" value="<?= e($o['id']) ?>">
-                        <button class="btn btn-secondary btn-sm">📦 Picked Up</button>
+                        <button class="btn btn-secondary btn-sm"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 8.5L12 4l8 4.5v7L12 20l-8-4.5v-7z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 8.5l8 4.5 8-4.5M12 13v7"/></svg>Picked Up</button>
                     </form>
                     <span class="text-xs text-slate-500 self-center">Token: <code class="bg-slate-100 px-1.5 py-0.5 rounded tracking-widest font-bold text-indigo-700"><?= e($o['pickup_token']) ?></code></span>
                 <?php endif; ?>

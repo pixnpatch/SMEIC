@@ -7,11 +7,11 @@
 
 <?php if (!empty($msg)): ?><div class="mb-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800"><?= e($msg) ?></div><?php endif; ?>
 
-<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
     <div class="card">
         <div class="card-header">
             <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-pink-500 flex items-center justify-center text-white text-xl">★</div>
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-pink-500 flex items-center justify-center text-white"><svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 3.6l2.45 4.96 5.48.8-3.97 3.86.94 5.46L12 16.1l-4.9 2.58.94-5.46-3.97-3.86 5.48-.8L12 3.6z"/></svg></div>
                 <span>Set Today's Special</span>
             </div>
         </div>

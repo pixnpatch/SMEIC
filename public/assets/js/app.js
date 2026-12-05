@@ -142,6 +142,7 @@
                 group.classList.toggle('open', open);
                 btn.setAttribute('aria-expanded', open ? 'true' : 'false');
                 panel.style.maxHeight = open ? panel.scrollHeight + 'px' : '0px';
+                panel.inert = !open;
                 localStorage.setItem(key, open ? '1' : '0');
             };
 
@@ -162,4 +163,175 @@
         });
     }
     document.addEventListener('DOMContentLoaded', setupSidebarSettings);
+
+    // ----- Topbar material responds as content scrolls beneath it -----
+    function setupTopbarMaterial() {
+        const topbar = document.querySelector('.topbar');
+        if (!topbar) return;
+
+        let frame = null;
+        const sync = () => {
+            topbar.classList.toggle('is-scrolled', window.scrollY > 6);
+            frame = null;
+        };
+        const onScroll = () => {
+            if (frame === null) frame = requestAnimationFrame(sync);
+        };
+
+        sync();
+        window.addEventListener('scroll', onScroll, { passive: true });
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', setupTopbarMaterial);
+    } else {
+        setupTopbarMaterial();
+    }
+
+    // ----- Reveal-on-scroll motion -----
+    function setupReveal() {
+        const items = document.querySelectorAll('[data-reveal]');
+        if (!items.length) return;
+
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reduced || !('IntersectionObserver' in window)) {
+            items.forEach(el => el.classList.add('is-visible'));
+            return;
+        }
+
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (!entry.isIntersecting) return;
+                entry.target.classList.add('is-visible');
+                observer.unobserve(entry.target);
+            });
+        }, { threshold: 0.06, rootMargin: '0px 0px -8% 0px' });
+
+        items.forEach(el => observer.observe(el));
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', setupReveal);
+    } else {
+        setupReveal();
+    }
+
+    // ----- Chart.js theme harmonisation (frontend only) -----
+    function themeCharts() {
+        if (!window.Chart) return;
+
+        const fontFamily = "'Inter', ui-sans-serif, system-ui, sans-serif";
+        const colors = {
+            '#6366f1': '#0054a6',
+            '#4f46e5': '#0054a6',
+            '#818cf8': '#3896ee',
+            '#10b981': '#0f7b6c',
+            '#34d399': '#4db8a4',
+            '#f59e0b': '#9a6708',
+            '#fbbf24': '#c9a44a',
+            '#ef4444': '#b42318',
+            '#06b6d4': '#3896ee',
+            '#ec4899': '#4664a8',
+            '#f472b6': '#7c9bd0',
+            'rgba(16,185,129,0.1)': 'rgba(15,123,108,0.12)',
+            'rgba(99,102,241,0.1)': 'rgba(0,84,166,0.12)'
+        };
+        const mapColor = (value) => {
+            if (typeof value !== 'string') return value;
+            return colors[value.toLowerCase()] || value;
+        };
+
+        const chartHasData = (chart) => {
+            const values = [];
+            ((chart.data && chart.data.datasets) || []).forEach(dataset => {
+                (dataset.data || []).forEach(value => {
+                    if (value === null || value === undefined) return;
+                    if (typeof value === 'number') { values.push(value); return; }
+                    if (typeof value === 'object') {
+                        if (typeof value.y === 'number') values.push(value.y);
+                        else if (typeof value.x === 'number') values.push(value.x);
+                    }
+                });
+            });
+            return values.some(value => Number.isFinite(value) && value !== 0);
+        };
+
+        const markChartState = (canvas, chart) => {
+            const wrap = canvas.closest('.chart-wrap');
+            if (!wrap) return;
+
+            const hasData = chartHasData(chart);
+            wrap.classList.toggle('is-empty', !hasData);
+
+            const existing = wrap.querySelector('.chart-empty');
+            if (hasData) {
+                if (existing) existing.remove();
+                return;
+            }
+            if (existing) return;
+
+            const empty = document.createElement('div');
+            empty.className = 'chart-empty';
+            empty.setAttribute('role', 'status');
+            empty.innerHTML = '<svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M3 3v18h18M7 15l4-5 3 3 5-7"/></svg>' +
+                '<strong>No activity yet</strong>' +
+                '<span>This chart will fill in as orders and revenue come through.</span>';
+            wrap.appendChild(empty);
+        };
+
+        document.querySelectorAll('canvas').forEach(canvas => {
+            const chart = window.Chart.getChart(canvas);
+            if (!chart) return;
+
+            // Keep Chart.js option proxies intact: only assign plain values, never
+            // replace legend/tooltip option objects (their getters resolve lazily).
+            chart.options.color = '#5f748e';
+            chart.options.font = { family: fontFamily, size: 11 };
+
+            if (chart.options.scales) {
+                Object.keys(chart.options.scales).forEach(key => {
+                    const scale = chart.options.scales[key];
+                    if (!scale) return;
+                    if (scale.ticks) {
+                        scale.ticks.color = '#90a4bc';
+                        scale.ticks.font = { family: fontFamily, size: 10.5 };
+                        scale.ticks.padding = 6;
+                    }
+                    if (scale.grid) {
+                        scale.grid.color = 'rgba(8,36,74,0.07)';
+                        scale.grid.drawTicks = false;
+                    }
+                    if (scale.border) {
+                        scale.border.display = false;
+                    }
+                });
+            }
+
+            ((chart.data && chart.data.datasets) || []).forEach(dataset => {
+                if (Array.isArray(dataset.backgroundColor)) {
+                    dataset.backgroundColor = dataset.backgroundColor.map(mapColor);
+                } else if (typeof dataset.backgroundColor === 'string') {
+                    dataset.backgroundColor = mapColor(dataset.backgroundColor);
+                }
+                if (typeof dataset.borderColor === 'string') {
+                    dataset.borderColor = mapColor(dataset.borderColor);
+                }
+                if (typeof dataset.pointBackgroundColor === 'string') {
+                    dataset.pointBackgroundColor = mapColor(dataset.pointBackgroundColor);
+                }
+                if (typeof dataset.pointBorderColor === 'string') {
+                    dataset.pointBorderColor = mapColor(dataset.pointBorderColor);
+                }
+            });
+
+            chart.update('none');
+            markChartState(canvas, chart);
+        });
+    }
+
+    // Inline chart scripts register their DOMContentLoaded handlers before this file,
+    // so wait a tick to theme charts after they are created.
+    document.addEventListener('DOMContentLoaded', function () {
+        setTimeout(themeCharts, 0);
+        setTimeout(themeCharts, 350);
+    });
+    window.addEventListener('load', themeCharts);
 })();
