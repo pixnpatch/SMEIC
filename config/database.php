@@ -51,6 +51,13 @@ function db(): PDO
 
         try {
             $pdo = new PDO($dsn, $c['user'], $c['pass'], $options);
+            // Keep MySQL timestamps in Nepal time (UTC+05:45) so NOW() and
+            // CURDATE() match the PHP timezone set in config/constants.php.
+            try {
+                $pdo->exec("SET time_zone = '+05:45'");
+            } catch (Throwable $e) {
+                error_log('SMEIC database timezone setup failed: ' . $e->getMessage());
+            }
             smeic_run_schema_migrations($pdo);
         } catch (PDOException $e) {
             $logDir = dirname(__DIR__) . '/logs/';

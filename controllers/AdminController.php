@@ -64,7 +64,7 @@ class AdminController
                     type: 'line',
                     data: {
                         labels: " . json_encode($revLabels) . ",
-                        datasets: [{ label: 'Revenue (₹)', data: " . json_encode($revValues) . ", borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', tension: 0.3, fill: true }]
+                        datasets: [{ label: 'Revenue (" . CURRENCY . ")', data: " . json_encode($revValues) . ", borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', tension: 0.3, fill: true }]
                     },
                     options: { responsive: true }
                 });

@@ -203,13 +203,13 @@ config/constants.php
   CONTAINS:
     - APP_NAME: 'SMEIC - School Canteen' (the name of the app)
     - BASE_URL: 'http://localhost/SMEIC/public' (the main URL)
-    - CURRENCY: '₹' (Indian Rupee symbol)
+    - CURRENCY: 'रु' (Nepali Rupee symbol, NPR)
     - SESSION_NAME: 'SMEIC_SESSID' (the name of the session cookie)
     - SESSION_LIFETIME: 14400 seconds (4 hours — auto-logout time)
     - TOKEN_LENGTH: 6 (pickup tokens are 6 digits)
     - TOKEN_EXPIRY_HOURS: 24 (tokens expire after 24 hours)
-    - LOW_BALANCE_THRESHOLD: 50 (warning when wallet < ₹50)
-    - Timezone: Asia/Kolkata
+    - LOW_BALANCE_THRESHOLD: 50 (warning when wallet < रु50)
+    - Timezone: Asia/Kathmandu (Nepal, UTC+05:45)
   WHY:  Having all settings in one file makes it easy to change things.
         Want to change the currency? Edit one line here.
 
@@ -228,6 +228,7 @@ config/database.php
             PDO::ATTR_EMULATE_PREPARES => false,  // Use real prepared statements
         ]
     );
+    $pdo->exec("SET time_zone = '+05:45'"); // Nepal time (UTC+05:45)
   ALSO: Contains smeic_run_schema_migrations() — a function that automatically
         adds missing columns/tables when the app starts. This means you can
         upgrade the database without manually running SQL commands.
@@ -830,9 +831,9 @@ ALL THREE USE THE SAME SAFETY PATTERN:
     // The student keeps their money. No partial orders.
 
 WHY TWO TRANSACTION RECORDS FOR TRANSFERS?
-  When a parent transfers ₹100 to a child:
-    - Parent gets a DEBIT transaction: -₹100
-    - Child gets a CREDIT transaction: +₹100
+  When a parent transfers रु100 to a child:
+    - Parent gets a DEBIT transaction: -रु100
+    - Child gets a CREDIT transaction: +रु100
   This ensures the "books always balance" — like a real bank.
 
 CHECKOUT SPECIFICALLY:
@@ -1296,7 +1297,7 @@ random_password($length = 12)
 
 money($amount)
   PURPOSE: Formats a number as currency
-  EXAMPLE: money(1500) returns "₹1,500.00"
+  EXAMPLE: money(1500) returns "रु1,500.00"
 
 dt_fmt($datetime)
   PURPOSE: Formats a datetime string for display

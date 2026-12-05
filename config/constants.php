@@ -111,8 +111,8 @@ define('PASSWORD_RESET_MAX_REQUESTS', 3);
 define('PASSWORD_RESET_WINDOW_SECONDS', 3600);
 define('PASSWORD_RESET_TOKEN_TTL', 3600);
 
-// Currency
-define('CURRENCY', '₹');
+// Currency (Nepali Rupee)
+define('CURRENCY', 'रु');
 
 // Token settings
 define('TOKEN_LENGTH', 6);
@@ -122,5 +122,5 @@ define('TOKEN_EXPIRY_HOURS', 24);
 define('TOKEN_VERIFY_MAX_ATTEMPTS', 5);
 define('TOKEN_VERIFY_LOCKOUT_SECONDS', 900); // 15 minutes
 
-// Timezone
-date_default_timezone_set('Asia/Kolkata');
+// Timezone (Nepal)
+date_default_timezone_set('Asia/Kathmandu');

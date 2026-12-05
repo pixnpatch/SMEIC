@@ -177,7 +177,7 @@ Temporary passwords are never written to application or audit logs, and every ne
 
 ### Student Experience
 
-- **Smart Dashboard** — Wallet balance, monthly spending, behavior score, low-balance warnings (threshold: ₹50)
+- **Smart Dashboard** — Wallet balance, monthly spending, behavior score, low-balance warnings (threshold: रु50)
 - **Menu Browsing** — Category filters (Veg / Non-Veg / Snacks / Drinks / Desserts), search, daily special banner
 - **AJAX Cart** — Add-to-cart with live badge updates, quantity controls, wallet balance check
 - **Atomic Checkout** — Secure order placement with wallet deduction, transaction recording, and instant notifications

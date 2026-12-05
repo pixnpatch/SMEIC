@@ -77,7 +77,7 @@ class CanteenController
         document.addEventListener('DOMContentLoaded', function() {
             new Chart(document.getElementById('monthlyChart'), {
                 type: 'bar',
-                data: { labels: " . json_encode($months) . ", datasets: [{ label: 'Income (₹)', data: " . json_encode($vals) . ", backgroundColor: '#10b981', borderRadius: 6 }] },
+                data: { labels: " . json_encode($months) . ", datasets: [{ label: 'Income (" . CURRENCY . ")', data: " . json_encode($vals) . ", backgroundColor: '#10b981', borderRadius: 6 }] },
                 options: { responsive: true, plugins: { legend: { display: false } } }
             });
         });
