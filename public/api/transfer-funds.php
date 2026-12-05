@@ -6,10 +6,17 @@ require_once __DIR__ . '/_bootstrap.php';
 if (($_SESSION['role'] ?? '') !== 'parent') json_response(['ok' => false, 'error' => 'Unauthorized'], 403);
 if (!csrf_check()) json_response(['ok' => false, 'error' => 'Invalid CSRF token'], 400);
 
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Allow: POST');
+    json_response(['ok' => false, 'error' => 'Method Not Allowed'], 405);
+}
+
 $in = json_input() ?: $_POST;
 $sid    = (int)($in['student_id'] ?? 0);
-$amount = (float)($in['amount'] ?? 0);
-if ($sid <= 0 || $amount <= 0) json_response(['ok' => false, 'error' => 'Bad input'], 400);
+$amount = round((float)($in['amount'] ?? 0), 2);
+if ($sid <= 0 || !is_finite($amount) || $amount <= 0 || $amount > 1000000) {
+    json_response(['ok' => false, 'error' => 'Bad input'], 400);
+}
 
 $pdo = db();
 $parentId = (int)$_SESSION['user_id'];
@@ -39,6 +46,10 @@ try {
     $pdo->commit();
     json_response(['ok' => true, 'parent_balance' => $newPBal, 'student_balance' => $newSBal]);
 } catch (Throwable $e) {
-    $pdo->rollBack();
-    json_response(['ok' => false, 'error' => $e->getMessage()], 400);
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    error_log('[api] transfer failed: ' . $e->getMessage());
+    $message = $e instanceof RuntimeException ? $e->getMessage() : 'Transfer failed. Please try again.';
+    json_response(['ok' => false, 'error' => $message], 400);
 }

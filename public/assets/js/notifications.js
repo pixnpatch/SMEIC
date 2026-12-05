@@ -26,10 +26,12 @@
         } catch (e) { /* silent */ }
     }, 10000);
 
-    // 60s pickup reminder poll — student & canteen
+    // 60s pickup reminder poll — student & canteen (POST + CSRF)
     if (userType === 'student' || userType === 'canteen') {
-        setInterval(async () => {
-            try { await smeicAjax('api/check-pickup-reminders.php'); } catch (e) {}
-        }, 60000);
+        const pollPickup = async () => {
+            try { await smeicAjax('api/check-pickup-reminders.php', { json: {} }); } catch (e) {}
+        };
+        pollPickup();
+        setInterval(pollPickup, 60000);
     }
 })();

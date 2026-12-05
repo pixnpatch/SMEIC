@@ -1,16 +1,48 @@
 <?php
-// PDO database connection (singleton). Configured for XAMPP defaults.
+// PDO database connection (singleton). Configured via config/local.php or
+// SMEIC_DB_* environment variables; XAMPP defaults remain as a local fallback.
+
+function smeic_db_config(): array
+{
+    static $config = null;
+    if ($config !== null) {
+        return $config;
+    }
+
+    $local = [];
+    $localFile = __DIR__ . DIRECTORY_SEPARATOR . 'local.php';
+    if (is_file($localFile)) {
+        $loaded = require $localFile;
+        if (is_array($loaded)) {
+            $local = $loaded;
+        }
+    }
+
+    $value = static function (string $key, string $default) use ($local): string {
+        $env = getenv('SMEIC_' . strtoupper($key));
+        if ($env !== false && $env !== '') {
+            return $env;
+        }
+        return isset($local[$key]) ? (string)$local[$key] : $default;
+    };
+
+    $config = [
+        'host'    => $value('db_host', '127.0.0.1'),
+        'port'    => $value('db_port', '3306'),
+        'dbname'  => $value('db_name', 'smeic_canteen'),
+        'user'    => $value('db_user', 'root'),
+        'pass'    => $value('db_pass', ''),
+        'charset' => 'utf8mb4',
+    ];
+    return $config;
+}
 
 function db(): PDO
 {
     static $pdo = null;
     if ($pdo === null) {
-        $host = '127.0.0.1';
-        $dbname = 'smeic_canteen';
-        $user = 'root';
-        $pass = '';
-
-        $dsn = "mysql:host=$host;dbname=$dbname;charset=utf8mb4";
+        $c = smeic_db_config();
+        $dsn = "mysql:host={$c['host']};port={$c['port']};dbname={$c['dbname']};charset={$c['charset']}";
         $options = [
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -18,15 +50,21 @@ function db(): PDO
         ];
 
         try {
-            $pdo = new PDO($dsn, $user, $pass, $options);
+            $pdo = new PDO($dsn, $c['user'], $c['pass'], $options);
             smeic_run_schema_migrations($pdo);
         } catch (PDOException $e) {
-            // Log error and show a friendly message
             $logDir = dirname(__DIR__) . '/logs/';
-            if (!is_dir($logDir)) { @mkdir($logDir, 0777, true); }
+            if (!is_dir($logDir)) {
+                @mkdir($logDir, 0750, true);
+            }
             error_log('[' . date('Y-m-d H:i:s') . '] DB connect error: ' . $e->getMessage() . PHP_EOL, 3, $logDir . 'error.log');
+
             http_response_code(500);
-            echo '<h2>Database connection failed</h2><p>Please ensure MySQL is running and the <code>smeic_canteen</code> database has been imported from <code>database.sql</code>.</p>';
+            if (defined('APP_ENV') && APP_ENV === 'production') {
+                echo '<h2>Service temporarily unavailable</h2>';
+            } else {
+                echo '<h2>Database connection failed</h2><p>Please ensure MySQL is running and the <code>smeic_canteen</code> database has been imported from <code>database.sql</code>.</p>';
+            }
             exit;
         }
     }
@@ -80,6 +118,18 @@ function smeic_run_schema_migrations(PDO $pdo): void
         $pdo->exec("ALTER TABLE canteen_staff ADD COLUMN can_complete_orders TINYINT(1) NOT NULL DEFAULT 1 AFTER can_verify_tokens");
         $pdo->exec("ALTER TABLE canteen_staff ADD COLUMN can_view_pending_orders TINYINT(1) NOT NULL DEFAULT 1 AFTER can_complete_orders");
     }
+
+    // Repair installs where the role column was added with a 'staff' default and
+    // left the original manager without manager access. Always keep at least one
+    // manager so staff administration remains reachable.
+    try {
+        $managerCount = (int)$pdo->query("SELECT COUNT(*) FROM canteen_staff WHERE role = 'manager'")->fetchColumn();
+        if ($managerCount === 0) {
+            $pdo->exec("UPDATE canteen_staff SET role = 'manager' ORDER BY id ASC LIMIT 1");
+        }
+    } catch (Throwable $e) {
+        error_log('SMEIC manager role repair skipped: ' . $e->getMessage());
+    }
     if (!$checks['staff_activity_log']) {
         $pdo->exec("CREATE TABLE staff_activity_log (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -123,6 +173,20 @@ function smeic_run_schema_migrations(PDO $pdo): void
     }
     if (!$checks['orders_token_generated_at']) {
         $pdo->exec("ALTER TABLE orders ADD COLUMN token_generated_at DATETIME DEFAULT NULL AFTER pickup_token");
+    }
+
+    // Enforce pickup-token uniqueness on databases created before this migration.
+    try {
+        $stmt = $pdo->query("SHOW INDEX FROM orders WHERE Key_name = 'uniq_pickup_token'");
+        if (!$stmt->fetch()) {
+            try {
+                $pdo->exec("ALTER TABLE orders ADD UNIQUE KEY uniq_pickup_token (pickup_token)");
+            } catch (Throwable $e) {
+                error_log('[' . date('Y-m-d H:i:s') . '] Could not add pickup_token unique index: ' . $e->getMessage() . PHP_EOL, 3, dirname(__DIR__) . '/logs/error.log');
+            }
+        }
+    } catch (Throwable $e) {
+        // Ignore on older MySQL variants; the application also checks uniqueness.
     }
 
     try {

@@ -112,6 +112,7 @@ class AdminController
     public function studentSave(): void
     {
         require_role(['admin']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=admin/students')); }
 
         $id = (int)($_POST['id'] ?? 0);
@@ -135,8 +136,8 @@ class AdminController
             flash_set('success', 'Student updated.');
         } else {
             $sid = generate_id('S', 'students', 'student_id');
-            $pwd = random_password(8);
-            $hash = password_hash($pwd, PASSWORD_BCRYPT);
+            $pwd = generate_strong_password(16);
+            $hash = password_hash_secure($pwd);
             $pdo->beginTransaction();
             try {
                 $pdo->prepare("INSERT INTO students (student_id, full_name, class_name, roll_no, address, parent_id, behavioral_score, password, force_password_change) VALUES (?,?,?,?,?,?,?,?,1)")
@@ -150,8 +151,8 @@ class AdminController
                 $pdo->prepare("INSERT INTO behavioral_scores (student_id, score, reason, updated_by) VALUES (?, ?, 'Initial score', ?)")
                     ->execute([$newId, $score, $_SESSION['user_id']]);
                 $pdo->commit();
-                audit($_SESSION['user_id'], 'student.create', "Created student $sid ($name). Default password: $pwd");
-                flash_set('success', "Student created. ID: $sid. Default password: $pwd");
+                audit($_SESSION['user_id'], 'student.create', "Created student $sid ($name) with a temporary password (change required).");
+                flash_set('success', "Student created. ID: $sid. Temporary password: $pwd — share it securely; the student must change it at first login.");
             } catch (Throwable $e) {
                 $pdo->rollBack();
                 app_log('student create failed: ' . $e->getMessage());
@@ -164,6 +165,7 @@ class AdminController
     public function studentDelete(): void
     {
         require_role(['admin']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=admin/students')); }
         $id = (int)($_POST['id'] ?? 0);
         if ($id > 0) {
@@ -177,14 +179,15 @@ class AdminController
     public function studentReset(): void
     {
         require_role(['admin']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=admin/students')); }
         $id = (int)($_POST['id'] ?? 0);
         if ($id > 0) {
-            $pwd = random_password(8);
-            $hash = password_hash($pwd, PASSWORD_BCRYPT);
+            $pwd = generate_strong_password(16);
+            $hash = password_hash_secure($pwd);
             db()->prepare("UPDATE students SET password=?, force_password_change=1 WHERE id=?")->execute([$hash, $id]);
-            audit($_SESSION['user_id'], 'student.reset', "Reset password for student id=$id. New pwd: $pwd");
-            flash_set('success', "New password for student: $pwd (please share securely)");
+            audit($_SESSION['user_id'], 'student.reset', "Reset password for student id=$id (change required).");
+            flash_set('success', "New temporary password for student: $pwd — share it securely.");
         }
         redirect(url('index.php?action=admin/students'));
     }
@@ -216,34 +219,52 @@ class AdminController
     public function parentSave(): void
     {
         require_role(['admin']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=admin/parents')); }
         $id    = (int)($_POST['id'] ?? 0);
         $name  = clean_str($_POST['full_name'] ?? '');
-        $email = clean_str($_POST['email'] ?? '');
+        $email = strtolower(trim((string)filter_var($_POST['email'] ?? '', FILTER_SANITIZE_EMAIL)));
         $phone = clean_str($_POST['phone'] ?? '');
         $addr  = clean_str($_POST['address'] ?? '');
         if ($name === '' || $email === '') {
             flash_set('error', 'Name and email are required.');
             redirect(url('index.php?action=admin/parents'));
         }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            flash_set('error', 'Enter a valid email address.');
+            redirect(url('index.php?action=admin/parents'));
+        }
         $pdo = db();
+
+        // Email must stay unique across both the parents and users auth tables.
+        $dup = $pdo->prepare("SELECT id FROM parents WHERE email = ? AND id <> ? LIMIT 1");
+        $dup->execute([$email, $id]);
+        $dupUser = $pdo->prepare("SELECT id FROM users WHERE email = ? AND NOT (role = 'parent' AND ref_id = ?) LIMIT 1");
+        $dupUser->execute([$email, $id]);
+        if ($dup->fetch() || $dupUser->fetch()) {
+            flash_set('error', 'Email already in use.');
+            redirect(url('index.php?action=admin/parents'));
+        }
+
         if ($id > 0) {
-            $pdo->prepare("UPDATE parents SET full_name=?, email=?, phone=?, address=? WHERE id=?")
-                ->execute([$name, $email, $phone, $addr, $id]);
-            $pdo->prepare("UPDATE users SET email=? WHERE ref_id=? AND role='parent'")->execute([$email, $id]);
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare("UPDATE parents SET full_name=?, email=?, phone=?, address=? WHERE id=?")
+                    ->execute([$name, $email, $phone, $addr, $id]);
+                $pdo->prepare("UPDATE users SET email=? WHERE ref_id=? AND role='parent'")->execute([$email, $id]);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                app_log('parent update failed: ' . $e->getMessage());
+                flash_set('error', 'Failed to update parent.');
+                redirect(url('index.php?action=admin/parents'));
+            }
             audit($_SESSION['user_id'], 'parent.update', "Updated parent id=$id");
             flash_set('success', 'Parent updated.');
         } else {
-            // Check email uniqueness
-            $stmt = $pdo->prepare("SELECT id FROM parents WHERE email = ?");
-            $stmt->execute([$email]);
-            if ($stmt->fetch()) {
-                flash_set('error', 'Email already in use.');
-                redirect(url('index.php?action=admin/parents'));
-            }
             $pid = generate_id('P', 'parents', 'parent_id');
-            $pwd = random_password(8);
-            $hash = password_hash($pwd, PASSWORD_BCRYPT);
+            $pwd = generate_strong_password(16);
+            $hash = password_hash_secure($pwd);
             $pdo->beginTransaction();
             try {
                 $pdo->prepare("INSERT INTO parents (parent_id, full_name, email, phone, address, password, force_password_change) VALUES (?,?,?,?,?,?,1)")
@@ -252,8 +273,8 @@ class AdminController
                 $pdo->prepare("INSERT INTO users (role, ref_id, email, password, force_password_change, is_active) VALUES ('parent',?,?,?,1,1)")
                     ->execute([$newId, $email, $hash]);
                 $pdo->commit();
-                audit($_SESSION['user_id'], 'parent.create', "Created parent $pid. Default pwd: $pwd");
-                flash_set('success', "Parent created. ID: $pid. Default password: $pwd");
+                audit($_SESSION['user_id'], 'parent.create', "Created parent $pid with a temporary password (change required).");
+                flash_set('success', "Parent created. ID: $pid. Temporary password: $pwd — share it securely; the parent must change it at first login.");
             } catch (Throwable $e) {
                 $pdo->rollBack();
                 app_log('parent create failed: ' . $e->getMessage());
@@ -414,8 +435,12 @@ class AdminController
     public function export(): void
     {
         require_role(['admin']);
-        $kind = $_GET['kind'] ?? 'orders';
-        $fmt  = $_GET['format'] ?? 'csv';
+        $kind = (string)($_GET['kind'] ?? 'orders');
+        $fmt  = (string)($_GET['format'] ?? 'csv');
+        if (!in_array($kind, ['orders', 'transactions', 'menu'], true)) {
+            http_response_code(400);
+            exit('Invalid export type.');
+        }
         $pdo  = db();
 
         $filename = $kind . '_' . date('Ymd_His') . '.' . ($fmt === 'pdf' ? 'pdf' : 'csv');
@@ -442,15 +467,18 @@ class AdminController
         header('Content-Type: text/csv; charset=utf-8');
         header('Content-Disposition: attachment; filename=' . $filename);
         $out = fopen('php://output', 'w');
-        fputcsv($out, $headers);
+        fputcsv($out, $headers, ',', '"', '');
         foreach ($rows as $r) {
             $line = [];
-            foreach ($headers as $h) {
-                $idx = array_search($h, array_keys($r));
-                // Simpler: take values in order
-                $line[] = is_array($r) ? current($r) : $r;
+            foreach (array_values($r) as $value) {
+                $value = (string)$value;
+                // Prevent spreadsheet formula injection in exported CSV files.
+                if ($value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+                    $value = "'" . $value;
+                }
+                $line[] = $value;
             }
-            fputcsv($out, array_values($r));
+            fputcsv($out, $line, ',', '"', '');
         }
         fclose($out);
         exit;

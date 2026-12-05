@@ -1,0 +1,44 @@
+# Local configuration and secrets
+/config/local.php
+/.env
+.env.*
+!/.env.example
+
+# Runtime data
+/logs/*
+!/logs/.gitkeep
+!/logs/.htaccess
+/logs/security/
+/exports/*
+!/exports/.gitkeep
+!/exports/.htaccess
+
+# User uploads: keep the directories and defenses, never commit files
+/public/assets/uploads/*
+!/public/assets/uploads/.htaccess
+!/public/assets/uploads/menu/
+/public/assets/uploads/menu/*
+!/public/assets/uploads/menu/.gitkeep
+
+# Dependencies and tooling
+/vendor/
+/.vscode/
+/.idea/
+/package.json
+/package-lock.json
+/node_modules/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Logs and archives
+*.log
+*.bak
+*.old
+*.orig
+*.zip
+*.tar.gz

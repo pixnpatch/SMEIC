@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 <div align="center">
 
 # SMEIC
@@ -108,11 +107,27 @@ Alternatively, use the command line:
 mysql -u root < database.sql
 ```
 
-**Step 4: Generate password hashes (one-time)**
+**Step 4: Configure local settings**
 
-Open [http://localhost/SMEIC/public/generate_hashes.php](http://localhost/SMEIC/public/generate_hashes.php) in your browser. This sets real bcrypt hashes for all default demo accounts so the login credentials work.
+Copy `config/local.example.php` to `config/local.php` and set your database credentials and base URL. `config/local.php` is git-ignored and must never be committed. Production values can also be supplied as `SMEIC_*` environment variables (for example `SMEIC_DB_PASS`).
 
-**Step 5: Install Composer dependencies (optional)**
+**Step 5: Create the admin account**
+
+No default passwords are shipped. Create the first admin from the command line:
+
+```bash
+C:\xampp\php\php.exe scripts\create-admin.php --email=admin@example.com
+```
+
+The script prints a strong temporary password once. The account must change it at first login.
+
+Create the canteen manager the same way:
+
+```bash
+C:\xampp\php\php.exe scripts\create-admin.php --role=canteen --email=manager@example.com --name="Canteen Manager"
+```
+
+**Step 6: Install Composer dependencies (optional)**
 
 ```bash
 cd C:\xampp\htdocs\SMEIC
@@ -121,26 +136,26 @@ C:\xampp\php\php.exe C:\xampp\composer\composer.phar install
 
 This installs `dompdf` (PDF export), `phpmailer` (email), and `chillerlan/php-qrcode` (offline QR codes). The app works without them — it gracefully falls back to CSV for PDFs and an online QR API.
 
-**Step 6: Launch the application**
+**Step 7: Launch the application**
 
 Open [http://localhost/SMEIC/public/](http://localhost/SMEIC/public/) in your browser.
 
-> **Note:** Default database credentials are XAMPP defaults — host `127.0.0.1`, user `root`, password empty. If yours differ, update `config/database.php`.
+> **Note:** Local development uses the XAMPP defaults from `config/local.php` (`127.0.0.1`, user `root`, empty password). Never use those defaults in production. See [Deployment](#deployment).
 
 ---
 
-## Default Accounts
+## Account Setup
 
-All accounts force a password change on first login for security.
+Seeded accounts intentionally have undisclosed random passwords, so no demo credentials are published. Activate accounts securely:
 
-| Role | Login ID | Password |
-|---|---|---|
-| **Admin** | `admin@canteen.com` | `[REDACTED]` |
-| **Student** | `S10001` (or `S10002`) | `[REDACTED]` |
-| **Parent** | `P10001` (or `P10002`) | `[REDACTED]` |
-| **Canteen Staff** | `canteen@canteen.com` | `[REDACTED]` |
+| Role | How to activate |
+|---|---|
+| **Admin** | `php scripts/create-admin.php --email=admin@example.com` |
+| **Canteen Manager** | `php scripts/create-admin.php --role=canteen --email=manager@example.com --name="Canteen Manager"` |
+| **Student** | Signed-in admin creates the student, or resets the password; a 16-character temporary password is shown once |
+| **Parent** | Signed-in admin creates the parent, or resets the password; a 16-character temporary password is shown once |
 
-After logging in with the default password, you will be redirected to set a new password before accessing the dashboard.
+Temporary passwords are never written to application or audit logs, and every new or reset account must change its password at first login.
 
 ---
 
@@ -248,9 +263,11 @@ Controller Method
 SMEIC/
 │
 ├── config/                          # Application configuration (NOT web-accessible)
-│   ├── constants.php                # App name, URLs, paths, thresholds, currency (₹)
-│   ├── database.php                 # PDO database connection singleton
-│   └── functions.php                # All global helper functions (394 lines)
+│   ├── constants.php                # Environment, URLs, paths, security policy constants
+│   ├── database.php                 # PDO connection singleton + schema migrations
+│   ├── functions.php                # Security, session, CSRF, rate-limit, wallet helpers
+│   ├── local.example.php            # Template for local/production overrides
+│   └── .htaccess                    # Deny all direct web access
 │
 ├── controllers/                     # Business logic — one class per role
 │   ├── AuthController.php           # Login, logout, password change/reset
@@ -268,15 +285,14 @@ SMEIC/
 │   └── canteen/                     # Canteen dashboard, orders, menu, earnings
 │
 ├── public/                          # Web root — only this folder is HTTP-accessible
-│   ├── index.php                    # Front controller / router (348 lines)
-│   ├── generate_hashes.php          # One-time password hash generator
+│   ├── index.php                    # Front controller / router
 │   ├── assets/
-│   │   ├── css/style.css            # Custom CSS design system (1,276 lines)
+│   │   ├── css/style.css            # Custom CSS design system
 │   │   ├── js/app.js                # AJAX helper, toasts, password toggle
-│   │   ├── js/notifications.js      # 10s notification poll + pickup reminder
+│   │   ├── js/notifications.js      # Notification poll + pickup reminder
 │   │   ├── img/                     # Favicon, placeholder images
-│   │   └── uploads/menu/            # Uploaded menu item images
-│   └── api/                         # JSON-only AJAX endpoints
+│   │   └── uploads/menu/            # Uploaded menu images (PHP execution denied)
+│   └── api/                         # JSON-only AJAX endpoints (POST + CSRF)
 │       ├── _bootstrap.php           # Shared API initialization
 │       ├── update-cart.php          # Cart operations
 │       ├── transfer-funds.php       # Parent-to-child fund transfer
@@ -284,10 +300,13 @@ SMEIC/
 │       ├── get-order-status.php     # Live order status
 │       └── ...                      # Other API endpoints
 │
-├── database.sql                     # Complete schema + seed data (378 lines)
+├── scripts/                         # CLI-only maintenance scripts (NOT web-accessible)
+│   └── create-admin.php             # Secure admin / canteen manager installer
+├── logs/                            # Runtime logs (git-ignored, web access denied)
+├── database.sql                     # Complete schema + demo seed data
 ├── composer.json                    # PHP dependencies
+├── .gitignore                       # Excludes secrets, logs, uploads, local config
 ├── .htaccess                        # Root access control rules
-├── backend.txt                      # Detailed backend documentation
 └── README.md                        # This file
 ```
 
@@ -377,17 +396,21 @@ SMEIC implements a comprehensive security model:
 | **Cross-Site Scripting (XSS)** | All output escaped via `htmlspecialchars()` through the `e()` helper |
 | **Cross-Site Request Forgery (CSRF)** | `bin2hex(random_bytes(32))` token per session, validated with `hash_equals()` |
 | **Session Fixation** | `session_regenerate_id(true)` on every successful login |
-| **Password Storage** | bcrypt hashing with `PASSWORD_BCRYPT` (cost 10) |
-| **Session Cookie** | HttpOnly, SameSite=Lax, 4-hour lifetime, custom session name `SMEIC_SESSID` |
-| **Security Headers** | X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy, Permissions-Policy, HSTS, Content-Security-Policy |
-| **File Upload** | MIME validation via `mime_content_type()`, `getimagesize()` check, max 4MB, filenames renamed with `uniqid()` |
+| **Password Storage** | bcrypt with cost 12; hashes upgraded on login when needed |
+| **Password Policy** | Minimum 12 characters with upper, lower, number, and symbol |
+| **Brute-Force Protection** | File-backed throttling for login (per account and per IP), password resets, and token verification |
+| **Session Security** | HttpOnly, SameSite=Lax, Secure on HTTPS, strict mode, 1-hour idle timeout, periodic ID rotation, ID regeneration on login |
+| **Security Headers** | CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy, COOP/CORP, HSTS on HTTPS |
+| **File Upload** | MIME + image validation, 4MB and 25MP limits, random filenames, PHP execution denied in uploads |
 | **Wallet Integrity** | `SELECT ... FOR UPDATE` row-level locks inside PDO transactions |
-| **Access Control** | `require_role()` guard on every controller method |
-| **Directory Protection** | `.htaccess` blocks direct access to config/, controllers/, logs/, etc. |
-| **Rate Limiting** | Token verification limited to 5 attempts per 15-minute window |
-| **Password Reset** | 48-char random tokens with 1-hour expiry |
-| **Force Password Change** | All new accounts require password change on first login |
-| **Audit Trail** | Every admin action logged with timestamp, action, and details |
+| **Access Control** | `require_role()` / `require_post()` guards on every state-changing action |
+| **CSRF** | Per-session 256-bit token, constant-time validation, enforced on all state-changing APIs |
+| **Directory Protection** | Per-directory `.htaccess` denies config/, controllers/, views/, logs/, exports/, scripts/, vendor/ |
+| **Password Reset** | 256-bit token, stored only as SHA-256 hash, single-use, 1-hour expiry, no-referrer, enumeration-safe responses |
+| **Token Verification** | 6-digit tokens are rate-limited and logged only as truncated hashes |
+| **Audit Trail** | Admin actions logged without plaintext passwords or reusable secrets |
+| **Secret Management** | No credentials in source; `config/local.php` and `SMEIC_*` environment variables |
+| **Production Defaults** | Generic DB errors, display_errors off, mail-log driver refused in production |
 
 ---
 
@@ -478,31 +501,39 @@ All page routes go through `public/index.php?action=<route>`.
 
 ### `config/constants.php`
 
+Values are resolved from `config/local.php`, then `SMEIC_*` environment variables, then secure defaults.
+
 | Constant | Default | Description |
 |---|---|---|
 | `APP_NAME` | `SMEIC - School Canteen` | Application name |
-| `BASE_URL` | `http://localhost/SMEIC/public` | Base URL for the application |
-| `CURRENCY` | `₹` | Currency symbol (Indian Rupee) |
-| `SESSION_NAME` | `SMEIC_SESSID` | PHP session cookie name |
-| `SESSION_LIFETIME` | `14400` (4 hours) | Session timeout in seconds |
+| `APP_ENV` | `production` | `local` enables verbose DB errors and the mail-log driver |
+| `BASE_URL` | `http://localhost/SMEIC/public` | Public application URL (set in production) |
+| `FORCE_HTTPS` | `false` | Redirect all requests to HTTPS when enabled |
+| `SESSION_LIFETIME` | `14400` (4 hours) | Session cookie lifetime |
+| `SESSION_IDLE_TIMEOUT` | `3600` (1 hour) | Inactivity timeout |
+| `PASSWORD_MIN_LENGTH` | `12` | Minimum password length |
+| `PASSWORD_HASH_COST` | `12` | bcrypt cost |
+| `LOGIN_MAX_ATTEMPTS` | `5` | Failed logins per account/IP before lockout |
+| `LOGIN_LOCKOUT_SECONDS` | `900` | Login lockout duration |
+| `PASSWORD_RESET_TOKEN_TTL` | `3600` | Reset link validity (1 hour) |
 | `TOKEN_LENGTH` | `6` | Pickup token digits |
 | `TOKEN_EXPIRY_HOURS` | `24` | Token validity period |
 | `TOKEN_VERIFY_MAX_ATTEMPTS` | `5` | Max token verification attempts |
-| `TOKEN_VERIFY_LOCKOUT_SECONDS` | `900` | Lockout duration (15 minutes) |
 | `PICKUP_REMINDER_AFTER` | `180` | Seconds before first reminder (3 min) |
 | `PICKUP_REMINDER_MAX` | `3` | Maximum reminder notifications |
 | `LOW_BALANCE_THRESHOLD` | `50` | Low balance warning threshold |
 
-### `config/database.php`
+### `config/local.php`
+
+Copy `config/local.example.php` and set `app_env`, `base_url`, `force_https`, `db_*`, and `mail_*`. The file is git-ignored. On production also set:
 
 ```php
-// Database connection (PDO singleton)
-host:     127.0.0.1
-database: smeic_canteen
-charset:  utf8mb4
-user:     root
-password: (empty for XAMPP defaults)
+'app_env' => 'production',
+'force_https' => true,
+'mail_driver' => 'mail',
 ```
+
+Environment variables (`SMEIC_DB_HOST`, `SMEIC_DB_NAME`, `SMEIC_DB_USER`, `SMEIC_DB_PASS`, `SMEIC_BASE_URL`, `SMEIC_FORCE_HTTPS`, etc.) override the file and are preferable on hosts that support them.
 
 ---
 
@@ -511,15 +542,15 @@ password: (empty for XAMPP defaults)
 | Issue | Solution |
 |---|---|
 | "Database connection failed" | Ensure MySQL is running and `database.sql` was imported successfully |
-| "Invalid login" | Run `public/generate_hashes.php` once to set real bcrypt hashes for demo accounts |
-| Page keeps redirecting | User has `force_password_change=1` — visit `clear_force_change.php` or change password |
-| "500 Internal Server Error" | Check `logs/php_error.log` for detailed error messages |
-| QR code shows broken image | Install Composer dependencies (`composer install`) or ensure internet access for online QR fallback |
+| "Invalid login" | Activate the account with `scripts/create-admin.php` or reset its password as an admin |
+| Page keeps redirecting | The account has `force_password_change=1`; complete the change-password screen |
+| "500 Internal Server Error" | Check `logs/php_error.log` (web access to the logs directory is denied) |
+| QR code shows broken image | Install Composer dependencies (`composer install`) or ensure internet access for the online QR fallback |
 | PDF export downloads HTML file | `dompdf` is missing — run `composer install` |
-| Image upload fails | Ensure `public/assets/uploads/menu/` is writable (right-click → Properties → Security → Allow Modify) |
-| Sidebar doesn't collapse on mobile | Use a modern browser; toggle button appears below 768px viewport width |
-| Reset link not received | In demo mode, reset emails are written to `logs/mail.log` — open that file for the link |
-| Force password change keeps redirecting | Log in with the default password once, then you'll be directed to the change-password screen |
+| Image upload fails | Ensure `public/assets/uploads/menu/` is writable by the web server |
+| Sidebar doesn't collapse on mobile | Use a modern browser; the toggle appears below 768px viewport width |
+| Reset link not received | Check the configured mail transport; local development writes to `logs/mail-dev.log` only when `app_env=local` |
+| Account locked out | Wait for the lockout window (15 minutes by default) or clear the matching file under `logs/security/` |
 
 ---
 
@@ -551,13 +582,16 @@ password: (empty for XAMPP defaults)
 ### Quick Deployment to Shared Hosting
 
 1. Purchase a domain and hosting plan (Hostinger, DigitalOcean, etc.)
-2. Upload `public/` contents to the document root (`public_html/`)
-3. Upload all other folders to a non-web-accessible location
-4. Create a MySQL database and import `database.sql`
-5. Update `config/database.php` with production credentials
-6. Update `config/constants.php` → `BASE_URL` to your public URL
-7. Run `generate_hashes.php` once, then **delete it** and `clear_force_change.php`
-8. Configure HTTPS with Let's Encrypt (free via certbot)
+2. Point the document root at the `public/` directory (`public_html/`), not the project root
+3. Upload all other folders **outside** the web root
+4. Create a dedicated MySQL user with least privilege and import `database.sql`
+5. Copy `config/local.example.php` to `config/local.php` with production DB credentials, `app_env=production`, your `base_url`, and `force_https=true`
+6. Run `php scripts/create-admin.php --email=admin@example.com`
+7. Run `php scripts/create-admin.php --role=canteen --email=manager@example.com --name="Canteen Manager"`
+8. Configure HTTPS with Let's Encrypt, then verify HSTS/CSP headers and that `config/`, `logs/`, `scripts/`, and `.env` are unreachable
+9. Configure the server mail transport for password-reset emails
+
+For defence in depth on shared hosting, the included `.htaccess` files also block private directories if the document root is misconfigured. Do not rely on them as the only control.
 
 ### Production Requirements
 
@@ -596,7 +630,3 @@ Developed with dedication and teamwork by:
 If you found this project helpful, please give it a ⭐ on GitHub!
 
 </div>
-=======
-# SMEIC
-A full-featured, role-based web application for managing school canteen operations — from menu browsing and food ordering by students, to wallet management by parents, to order processing by canteen staff, to full administrative oversight.
->>>>>>> 577ea610182b680d8ce44434a705cada8fdb6d2c

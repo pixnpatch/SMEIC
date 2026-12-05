@@ -7,7 +7,10 @@ class StudentController
     {
         require_role(['student']);
         $pdo = db();
-        $stmt = $pdo->prepare("SELECT s.*, w.balance, p.id AS parent_pk, p.parent_id AS parent_code, p.full_name AS parent_name, p.phone AS parent_phone
+        $stmt = $pdo->prepare("SELECT s.id, s.student_id, s.full_name, s.class_name, s.roll_no, s.address,
+                                      s.parent_id, s.behavioral_score, s.force_password_change, s.created_at,
+                                      w.balance, p.id AS parent_pk, p.parent_id AS parent_code,
+                                      p.full_name AS parent_name, p.phone AS parent_phone
                                 FROM students s
                                 LEFT JOIN wallets w ON w.student_id = s.id
                                 LEFT JOIN parents p ON p.id = s.parent_id
@@ -24,12 +27,10 @@ class StudentController
         $pdo = db();
 
         $balance = get_student_balance((int)$stu['id']);
-        $monthSpend = (float)$pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM transactions WHERE user_id=? AND user_type='student' AND type='debit' AND MONTH(created_at)=MONTH(CURDATE()) AND YEAR(created_at)=YEAR(CURDATE())");
         $ms = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM transactions WHERE user_id=? AND user_type='student' AND type='debit' AND MONTH(created_at)=MONTH(CURDATE()) AND YEAR(created_at)=YEAR(CURDATE())");
         $ms->execute([$stu['id']]);
         $monthSpend = (float)$ms->fetchColumn();
 
-        $orderCount = (int)$pdo->prepare("SELECT COUNT(*) FROM orders WHERE student_id=?");
         $oc = $pdo->prepare("SELECT COUNT(*) FROM orders WHERE student_id=?");
         $oc->execute([$stu['id']]);
         $orderCount = (int)$oc->fetchColumn();
@@ -197,7 +198,8 @@ class StudentController
             redirect(url('index.php?action=student/order-tracking&id=' . $orderId));
         } catch (Throwable $e) {
             $pdo->rollBack();
-            flash_set('error', $e->getMessage());
+            app_log('checkout failed: ' . $e->getMessage());
+            flash_set('error', $e instanceof RuntimeException ? $e->getMessage() : 'Could not place your order. Please try again.');
             redirect(url('index.php?action=student/cart'));
         }
     }
@@ -251,19 +253,15 @@ class StudentController
 
     public function markPickedUp(): void
     {
+        // Pickup must be confirmed by canteen staff after verifying the token.
+        // This endpoint is intentionally disabled for students.
         require_role(['student']);
-        if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=student/orders')); }
-        $pdo = db();
-        $id = (int)($_POST['order_id'] ?? 0);
-        $stmt = $pdo->prepare("SELECT * FROM orders WHERE id=? AND student_id=?");
-        $stmt->execute([$id, $_SESSION['user_id']]);
-        $o = $stmt->fetch();
-        if (!$o) { flash_set('error', 'Order not found.'); redirect(url('index.php?action=student/orders')); }
-        if ($o['status'] !== 'ready') { flash_set('error', 'Order is not ready for pickup.'); redirect(url('index.php?action=student/orders')); }
-        $pdo->prepare("UPDATE orders SET status='picked_up', picked_up_at=NOW(), updated_at=NOW() WHERE id=?")
-            ->execute([$id]);
-        flash_set('success', 'Thanks! Order marked as picked up.');
-        redirect(url('index.php?action=student/order-tracking&id=' . $id));
+        require_post();
+        log_security_event('student.self_pickup_blocked', [
+            'order_id' => (int)($_POST['order_id'] ?? 0),
+        ]);
+        flash_set('error', 'A canteen staff member must scan your token to complete the pickup.');
+        redirect(url('index.php?action=student/orders'));
     }
 
     public function transactions(): void
@@ -343,11 +341,30 @@ class StudentController
                 $oid = (int)($_POST['order_id'] ?? 0);
                 $rating = (int)($_POST['rating'] ?? 0);
                 $comment = clean_str($_POST['comment'] ?? '');
-                if ($rating < 1 || $rating > 5) { $msg = 'Rating must be 1-5.'; }
-                else {
-                    $pdo->prepare("INSERT INTO feedback (student_id, order_id, rating, comment) VALUES (?,?,?,?)")
-                        ->execute([$stu['id'], $oid ?: null, $rating, $comment]);
-                    $msg = 'Thank you for your feedback!';
+                if ($rating < 1 || $rating > 5) {
+                    $msg = 'Rating must be 1-5.';
+                } else {
+                    $orderId = null;
+                    if ($oid > 0) {
+                        $check = $pdo->prepare("SELECT id FROM orders WHERE id = ? AND student_id = ? AND status = 'picked_up' LIMIT 1");
+                        $check->execute([$oid, $stu['id']]);
+                        if (!$check->fetch()) {
+                            $msg = 'You can only leave feedback for your own completed orders.';
+                        } else {
+                            $dup = $pdo->prepare("SELECT id FROM feedback WHERE student_id = ? AND order_id = ? LIMIT 1");
+                            $dup->execute([$stu['id'], $oid]);
+                            if ($dup->fetch()) {
+                                $msg = 'You have already submitted feedback for this order.';
+                            } else {
+                                $orderId = $oid;
+                            }
+                        }
+                    }
+                    if ($msg === '') {
+                        $pdo->prepare("INSERT INTO feedback (student_id, order_id, rating, comment) VALUES (?,?,?,?)")
+                            ->execute([$stu['id'], $orderId, $rating, $comment]);
+                        $msg = 'Thank you for your feedback!';
+                    }
                 }
             }
         }

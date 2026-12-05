@@ -25,11 +25,12 @@
                     <input type="hidden" name="token" value="<?= e($token) ?>">
                     <div>
                         <label class="form-label" for="new-password">New password</label>
-                        <input type="password" id="new-password" name="new_password" class="form-input" minlength="6" required>
+                        <input type="password" id="new-password" name="new_password" class="form-input" minlength="12" maxlength="128" required autocomplete="new-password">
+                        <div class="form-hint">At least 12 characters with upper, lower, number, and symbol.</div>
                     </div>
                     <div>
                         <label class="form-label" for="confirm-password">Confirm new password</label>
-                        <input type="password" id="confirm-password" name="confirm_password" class="form-input" minlength="6" required>
+                        <input type="password" id="confirm-password" name="confirm_password" class="form-input" minlength="12" maxlength="128" required autocomplete="new-password">
                     </div>
                     <button type="submit" class="btn btn-primary w-full" style="min-height: 2.9rem;">Reset password</button>
                 </form>

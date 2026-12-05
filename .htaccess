@@ -1,9 +1,26 @@
-# Root .htaccess — minimal, no rewrite to avoid loops.
-# Just block direct access to private dirs; users go to /SMEIC/public/ for the app.
-DirectoryIndex public/index.php
+# Root .htaccess — defense in depth for shared hosting.
+# Production should still point the document root at /public.
 
-# Block direct access to private directories
-RedirectMatch 403 ^/SMEIC/(config|controllers|models|logs|exports|vendor|scripts)/.*$
-
-# Disable directory listing
 Options -Indexes
+
+# Block direct access to private application directories, VCS metadata, and
+# environment/backup files regardless of the installation sub-path.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule (^|/)(config|controllers|models|views|logs|exports|scripts|vendor)(/|$) - [F,L,NC]
+    RewriteRule (^|/)\.git(/|$) - [F,L,NC]
+    RewriteRule (^|/)\.env(\..*)?$ - [F,L,NC]
+</IfModule>
+
+<FilesMatch "(?i)^(\.env.*|\.git.*|composer\.(json|lock)|database\.sql|README\.md|.*\.(sql|log|md|ini|yml|yaml|bak|old|orig|sh|dist))$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order deny,allow
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Local development convenience: the app lives under /public.
+DirectoryIndex public/index.php

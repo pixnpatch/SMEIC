@@ -25,16 +25,16 @@
                         If an account exists, a reset link has been sent.
                     </div>
                 <?php endif; ?>
-                <form method="post" class="form-grid" autocomplete="off">
+                <form method="post" class="form-grid" autocomplete="on">
                     <?= csrf_field() ?>
                     <div>
                         <label class="form-label" for="reset-email">Your registered email</label>
-                        <input type="email" id="reset-email" name="email" class="form-input" required placeholder="you@example.com">
+                        <input type="email" id="reset-email" name="email" class="form-input" required autocomplete="email" placeholder="you@example.com">
                     </div>
                     <button type="submit" class="btn btn-primary w-full" style="min-height: 2.9rem;">Send reset link</button>
                 </form>
                 <p class="auth-hint mt-4">
-                    In demo mode, reset emails are written to <code>logs/mail.log</code>.
+                    The reset link expires in one hour and can be used only once.
                 </p>
                 <p class="auth-note">
                     <a href="<?= e(url('index.php?action=login')) ?>">&larr; Back to login</a>

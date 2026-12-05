@@ -106,28 +106,18 @@
                 </div>
             <?php endif; ?>
 
-            <?php if (!empty($needsHashReset)): ?>
-                <div class="login-alert warn" role="alert">
-                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                    <span>
-                        Seeded password hashes look like placeholders.
-                        <a href="<?= e(url('generate_hashes.php')) ?>">Fix in one click</a>
-                    </span>
-                </div>
-            <?php endif; ?>
-
-            <form method="post" class="login-form" autocomplete="off">
+            <form method="post" class="login-form" autocomplete="on">
                 <?= csrf_field() ?>
                 <input type="hidden" name="role" value="<?= e($r ?: 'student') ?>">
 
                 <div>
                     <label class="form-label" for="login-identifier"><?= $r === 'student' ? 'Student ID' : ($r === 'parent' ? 'Parent ID or Email' : 'Email Address') ?></label>
-                    <input type="text" id="login-identifier" name="identifier" class="form-input" required value="<?= e($identifier ?? '') ?>"
-                           placeholder="<?= $r==='student'?'S10001':($r==='parent'?'P10001 or email':'admin@canteen.com') ?>">
+                    <input type="text" id="login-identifier" name="identifier" class="form-input" required autocomplete="username" value="<?= e($identifier ?? '') ?>"
+                           placeholder="<?= $r==='student'?'Your student ID':($r==='parent'?'Parent ID or email':'Your email address') ?>">
                 </div>
                 <div>
                     <label class="form-label" for="login-password">Password</label>
-                    <input type="password" id="login-password" name="password" class="form-input" required placeholder="Enter your password">
+                    <input type="password" id="login-password" name="password" class="form-input" required autocomplete="current-password" placeholder="Enter your password">
                 </div>
                 <button type="submit" class="btn btn-primary">
                     <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"/></svg>
@@ -138,16 +128,6 @@
             <div class="login-form-foot">
                 <a href="<?= e(url('index.php?action=forgot-password')) ?>">Forgot your password?</a>
             </div>
-
-            <details class="login-demo">
-                <summary>Demo credentials</summary>
-                <div class="login-demo-grid">
-                    <div><strong>Admin</strong><code>admin@canteen.com</code><br>Pass: <code>[REDACTED]</code></div>
-                    <div><strong>Student</strong><code>S10001</code><br>Pass: <code>[REDACTED]</code></div>
-                    <div><strong>Parent</strong><code>P10001</code><br>Pass: <code>[REDACTED]</code></div>
-                    <div><strong>Canteen</strong><code>canteen@canteen.com</code><br>Pass: <code>[REDACTED]</code></div>
-                </div>
-            </details>
 
             <p class="login-panel-foot">Protected by school account security &middot; SMEIC <?= date('Y') ?></p>
         </div>

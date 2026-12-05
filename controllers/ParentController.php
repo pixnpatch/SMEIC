@@ -7,7 +7,9 @@ class ParentController
     {
         require_role(['parent']);
         $pdo = db();
-        $stmt = $pdo->prepare("SELECT * FROM parents WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT id, parent_id, full_name, email, phone, address, wallet_balance,
+                                      force_password_change, created_at
+                               FROM parents WHERE id = ?");
         $stmt->execute([$_SESSION['user_id']]);
         $p = $stmt->fetch();
         if (!$p) { flash_set('error', 'Parent account not found.'); redirect(url('index.php?action=login')); }
@@ -17,7 +19,10 @@ class ParentController
     private function getChildren(int $parentId): array
     {
         $pdo = db();
-        $stmt = $pdo->prepare("SELECT s.*, w.balance FROM students s LEFT JOIN wallets w ON w.student_id=s.id WHERE s.parent_id=? AND s.is_deleted=0");
+        $stmt = $pdo->prepare("SELECT s.id, s.student_id, s.full_name, s.class_name, s.roll_no, s.address,
+                                      s.behavioral_score, s.created_at, w.balance
+                               FROM students s LEFT JOIN wallets w ON w.student_id=s.id
+                               WHERE s.parent_id=? AND s.is_deleted=0");
         $stmt->execute([$parentId]);
         return $stmt->fetchAll();
     }
@@ -60,9 +65,9 @@ class ParentController
             if (!csrf_check()) { $err = 'Invalid CSRF token.'; }
             else {
                 $sid = (int)($_POST['student_id'] ?? 0);
-                $amount = (float)($_POST['amount'] ?? 0);
-                if ($amount <= 0) {
-                    $err = 'Enter a positive amount.';
+                $amount = round((float)($_POST['amount'] ?? 0), 2);
+                if (!is_finite($amount) || $amount <= 0 || $amount > 1000000) {
+                    $err = 'Enter a valid positive amount.';
                 } elseif ($sid <= 0) {
                     $err = 'Select a child.';
                 } else {
@@ -100,7 +105,8 @@ class ParentController
                             $msg = 'Transfer successful! New balances: Parent ' . money($newPBal) . ', Child ' . money($newSBal) . '.';
                         } catch (Throwable $e) {
                             $pdo->rollBack();
-                            $err = $e->getMessage();
+                            app_log('parent transfer failed: ' . $e->getMessage());
+                            $err = $e instanceof RuntimeException ? $e->getMessage() : 'Transfer failed. Please try again.';
                         }
                     }
                 }
@@ -129,8 +135,13 @@ class ParentController
             if (!csrf_check()) { $msg = 'Invalid CSRF token.'; $msgType = 'error'; }
             else {
                 $mid = (int)($_POST['menu_item_id'] ?? 0);
-                $note = clean_str($_POST['note'] ?? '');
-                if ($mid > 0) {
+                $note = mb_substr(clean_str($_POST['note'] ?? ''), 0, 500);
+                $check = $pdo->prepare("SELECT id FROM menu_items WHERE id = ? AND is_available = 1 LIMIT 1");
+                $check->execute([$mid]);
+                if (!$check->fetch()) {
+                    $msg = 'Select an available menu item.';
+                    $msgType = 'error';
+                } else {
                     $pdo->prepare("INSERT INTO parent_preferences (parent_id, menu_item_id, preference_date, note) VALUES (?,?,CURDATE(),?)")
                         ->execute([$parent['id'], $mid, $note]);
                     $msg = 'Suggestion sent to your child for today.';

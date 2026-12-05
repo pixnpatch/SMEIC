@@ -14,13 +14,10 @@ class CanteenController
                                 LIMIT 1");
         $stmt->execute([$_SESSION['user_id']]);
         $staff = $stmt->fetch();
-        if (!$staff) {
-            $fallback = $pdo->prepare("SELECT * FROM canteen_staff WHERE id = ? LIMIT 1");
-            $fallback->execute([(int)($_SESSION['user_id'] ?? 0)]);
-            $staff = $fallback->fetch() ?: null;
-        }
-        if (!$staff) {
-            flash_set('error', 'Canteen account not found.');
+        if (!$staff || (int)($staff['is_active'] ?? 0) !== 1) {
+            $_SESSION = [];
+            session_regenerate_id(true);
+            flash_set('error', 'Your canteen account is not active. Please contact the manager.');
             redirect(url('index.php?action=login'));
         }
         return $staff;
@@ -121,20 +118,24 @@ class CanteenController
     public function acceptOrder(): void
     {
         require_role(['canteen']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/orders')); }
         $id = (int)($_POST['id'] ?? 0);
         $time = (int)($_POST['prep_time'] ?? 10);
         if ($time < 1) $time = 10;
+        if ($time > 240) $time = 240;
+        if ($id <= 0) { flash_set('error', 'Invalid order.'); redirect(url('index.php?action=canteen/orders')); }
         $pdo = db();
-        $pdo->prepare("UPDATE orders SET status='accepted', prepared_time_minutes=?, updated_at=NOW() WHERE id=? AND status='pending'")
-            ->execute([$time, $id]);
-        if ($pdo->lastInsertId() || $pdo->query("SELECT ROW_COUNT()")->fetchColumn() > 0 || true) {
-            // Notify student
-            $s = $pdo->prepare("SELECT student_id, order_number FROM orders WHERE id=?");
-            $s->execute([$id]);
-            $o = $s->fetch();
-            if ($o) notify((int)$o['student_id'], 'student', 'Order Accepted', 'Your order ' . $o['order_number'] . ' has been accepted. Prep time: ' . $time . ' min.');
+        $upd = $pdo->prepare("UPDATE orders SET status='accepted', prepared_time_minutes=?, updated_at=NOW() WHERE id=? AND status='pending'");
+        $upd->execute([$time, $id]);
+        if ($upd->rowCount() !== 1) {
+            flash_set('error', 'That order could not be accepted (it may have changed).');
+            redirect(url('index.php?action=canteen/orders'));
         }
+        $s = $pdo->prepare("SELECT student_id, order_number FROM orders WHERE id=?");
+        $s->execute([$id]);
+        $o = $s->fetch();
+        if ($o) notify((int)$o['student_id'], 'student', 'Order Accepted', 'Your order ' . $o['order_number'] . ' has been accepted. Prep time: ' . $time . ' min.');
         flash_set('success', 'Order accepted.');
         redirect(url('index.php?action=canteen/orders'));
     }
@@ -142,11 +143,17 @@ class CanteenController
     public function markReady(): void
     {
         require_role(['canteen']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/orders')); }
         $id = (int)($_POST['id'] ?? 0);
+        if ($id <= 0) { flash_set('error', 'Invalid order.'); redirect(url('index.php?action=canteen/orders')); }
         $pdo = db();
-        $pdo->prepare("UPDATE orders SET status='ready', ready_at=NOW(), updated_at=NOW() WHERE id=? AND status IN ('accepted','preparing')")
-            ->execute([$id]);
+        $upd = $pdo->prepare("UPDATE orders SET status='ready', ready_at=NOW(), pickup_reminder_count=0, token_generated_at=NOW(), updated_at=NOW() WHERE id=? AND status IN ('accepted','preparing')");
+        $upd->execute([$id]);
+        if ($upd->rowCount() !== 1) {
+            flash_set('error', 'That order could not be marked ready (it may have changed).');
+            redirect(url('index.php?action=canteen/orders'));
+        }
         $s = $pdo->prepare("SELECT student_id, order_number FROM orders WHERE id=?");
         $s->execute([$id]);
         $o = $s->fetch();
@@ -158,11 +165,17 @@ class CanteenController
     public function markPickedUp(): void
     {
         $staff = $this->requirePermission('can_complete_orders');
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/orders')); }
         $id = (int)($_POST['id'] ?? 0);
+        if ($id <= 0) { flash_set('error', 'Invalid order.'); redirect(url('index.php?action=canteen/orders')); }
         $pdo = db();
-        $pdo->prepare("UPDATE orders SET status='picked_up', picked_up_at=NOW(), updated_at=NOW() WHERE id=? AND status='ready'")
-            ->execute([$id]);
+        $upd = $pdo->prepare("UPDATE orders SET status='picked_up', picked_up_at=NOW(), updated_at=NOW() WHERE id=? AND status='ready'");
+        $upd->execute([$id]);
+        if ($upd->rowCount() !== 1) {
+            flash_set('error', 'That order could not be completed (it may have changed).');
+            redirect(url('index.php?action=canteen/orders'));
+        }
         $s = $pdo->prepare("SELECT student_id, order_number FROM orders WHERE id=?");
         $s->execute([$id]);
         $o = $s->fetch();
@@ -185,7 +198,7 @@ class CanteenController
                     $err = 'Too many verification attempts. Please wait 15 minutes before trying again.';
                     app_log('Token verification rate limit exceeded by staff_id=' . ($staff['id'] ?? 'unknown'));
                 } else {
-                    $token = trim($_POST['token'] ?? '');
+                    $token = trim((string)($_POST['token'] ?? ''));
                     if (!preg_match('/^\d{6}$/', $token)) {
                         $err = 'Token must be a 6-digit number.';
                         increment_token_rate_limit();
@@ -248,10 +261,19 @@ class CanteenController
                         if (!$row || ($row['role'] ?? '') === 'manager') {
                             $err = 'Manager account cannot be deleted.';
                         } else {
-                            $pdo->prepare("DELETE FROM canteen_staff WHERE id = ?")->execute([$id]);
-                            $pdo->prepare("DELETE FROM staff_activity_log WHERE staff_id = ?")->execute([$id]);
-                            audit((int)$manager['user_id'], 'staff.delete', 'Deleted canteen staff id=' . $id);
-                            $msg = 'Staff member deleted.';
+                            $pdo->beginTransaction();
+                            try {
+                                $pdo->prepare("DELETE FROM users WHERE role = 'canteen' AND ref_id = ?")->execute([$id]);
+                                $pdo->prepare("DELETE FROM canteen_staff WHERE id = ?")->execute([$id]);
+                                $pdo->prepare("DELETE FROM staff_activity_log WHERE staff_id = ?")->execute([$id]);
+                                $pdo->commit();
+                                audit((int)$manager['user_id'], 'staff.delete', 'Deleted canteen staff id=' . $id);
+                                $msg = 'Staff member deleted.';
+                            } catch (Throwable $e) {
+                                $pdo->rollBack();
+                                app_log('staff delete failed: ' . $e->getMessage());
+                                $err = 'Could not delete the staff member.';
+                            }
                         }
                     }
                 } elseif ($action === 'toggle') {
@@ -266,19 +288,28 @@ class CanteenController
                             $err = 'Manager account cannot be disabled.';
                         } else {
                             $newState = (int)!((int)$row['is_active']);
-                            $pdo->prepare("UPDATE canteen_staff SET is_active = ? WHERE id = ?")->execute([$newState, $toggleId]);
-                            $actionName = $newState ? 'Enabled' : 'Disabled';
-                            $pdo->prepare("INSERT INTO staff_activity_log (staff_id, action, details) VALUES (?, ?, ?)")
-                                ->execute([$toggleId, 'toggle', $actionName . ' staff account']);
-                            audit((int)$manager['user_id'], 'staff.toggle', $actionName . ' staff id=' . $toggleId);
-                            $msg = 'Staff member ' . strtolower($actionName) . '.';
+                            $pdo->beginTransaction();
+                            try {
+                                $pdo->prepare("UPDATE canteen_staff SET is_active = ? WHERE id = ?")->execute([$newState, $toggleId]);
+                                $pdo->prepare("UPDATE users SET is_active = ? WHERE role = 'canteen' AND ref_id = ?")->execute([$newState, $toggleId]);
+                                $actionName = $newState ? 'Enabled' : 'Disabled';
+                                $pdo->prepare("INSERT INTO staff_activity_log (staff_id, action, details) VALUES (?, ?, ?)")
+                                    ->execute([$toggleId, 'toggle', $actionName . ' staff account']);
+                                $pdo->commit();
+                                audit((int)$manager['user_id'], 'staff.toggle', $actionName . ' staff id=' . $toggleId);
+                                $msg = 'Staff member ' . strtolower($actionName) . '.';
+                            } catch (Throwable $e) {
+                                $pdo->rollBack();
+                                app_log('staff toggle failed: ' . $e->getMessage());
+                                $err = 'Could not update the staff account.';
+                            }
                         }
                     }
                 } else {
                     $name = clean_str($_POST['full_name'] ?? '');
                     $phone = clean_str($_POST['phone'] ?? '');
-                    $email = clean_str($_POST['email'] ?? '');
-                    $username = clean_str($_POST['username'] ?? '');
+                    $email = strtolower(trim((string)filter_var($_POST['email'] ?? '', FILTER_SANITIZE_EMAIL)));
+                    $username = trim((string)($_POST['username'] ?? ''));
                     $password = (string)($_POST['password'] ?? '');
                     $role = 'staff';
                     $canVerify = isset($_POST['can_verify_tokens']) ? 1 : 0;
@@ -289,6 +320,10 @@ class CanteenController
                         $err = 'Name, email, and username are required.';
                     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                         $err = 'Enter a valid email address.';
+                    } elseif (!preg_match('/^[A-Za-z0-9._-]{3,50}$/', $username)) {
+                        $err = 'Username must be 3-50 characters using letters, numbers, dots, dashes, or underscores.';
+                    } elseif ($password !== '' && ($policy = password_policy_error($password)) !== null) {
+                        $err = $policy;
                     } else {
                         $count = (int)$pdo->query("SELECT COUNT(*) FROM canteen_staff WHERE role='staff'")->fetchColumn();
                         if ($id <= 0 && $count >= 3) {
@@ -303,11 +338,33 @@ class CanteenController
                                     if (!$editing || ($editing['role'] ?? '') === 'manager') {
                                         throw new RuntimeException('Manager account cannot be modified here.');
                                     }
+                                    $dupStaff = $pdo->prepare("SELECT id FROM canteen_staff WHERE (email = ? OR username = ?) AND id <> ? LIMIT 1");
+                                    $dupStaff->execute([$email, $username, $id]);
+                                    $dupUser = $pdo->prepare("SELECT id FROM users WHERE email = ? AND NOT (role = 'canteen' AND ref_id = ?) LIMIT 1");
+                                    $dupUser->execute([$email, $id]);
+                                    if ($dupStaff->fetch() || $dupUser->fetch()) {
+                                        throw new RuntimeException('Email or username already exists.');
+                                    }
                                     $pdo->prepare("UPDATE canteen_staff SET full_name=?, phone=?, email=?, username=?, role=?, can_verify_tokens=?, can_complete_orders=?, can_view_pending_orders=? WHERE id=?")
                                         ->execute([$name, $phone, $email, $username, $role, $canVerify, $canComplete, $canViewPending, $id]);
+
+                                    $userRow = $pdo->prepare("SELECT id FROM users WHERE role = 'canteen' AND ref_id = ? LIMIT 1");
+                                    $userRow->execute([$id]);
+                                    $uid = (int)($userRow->fetchColumn() ?: 0);
+
                                     if ($password !== '') {
-                                        $hash = password_hash($password, PASSWORD_BCRYPT);
-                                        $pdo->prepare("UPDATE canteen_staff SET password=? WHERE id=?")->execute([$hash, $id]);
+                                        $hash = password_hash_secure($password);
+                                        $pdo->prepare("UPDATE canteen_staff SET password=?, force_password_change=1 WHERE id=?")->execute([$hash, $id]);
+                                    } else {
+                                        $hash = (string)$editing['password'];
+                                    }
+
+                                    if ($uid > 0) {
+                                        $pdo->prepare("UPDATE users SET email=?, password=?, force_password_change=1 WHERE id=?")
+                                            ->execute([$email, $hash, $uid]);
+                                    } else {
+                                        $pdo->prepare("INSERT INTO users (role, ref_id, email, password, force_password_change, is_active) VALUES ('canteen', ?, ?, ?, 1, ?)")
+                                            ->execute([$id, $email, $hash, (int)$editing['is_active']]);
                                     }
                                     $pdo->prepare("INSERT INTO staff_activity_log (staff_id, action, details) VALUES (?, ?, ?)")
                                         ->execute([$id, 'update', 'Updated staff member']);
@@ -316,22 +373,33 @@ class CanteenController
                                 } else {
                                     $existing = $pdo->prepare("SELECT id FROM canteen_staff WHERE email = ? OR username = ?");
                                     $existing->execute([$email, $username]);
-                                    if ($existing->fetch()) {
+                                    $existingUser = $pdo->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
+                                    $existingUser->execute([$email]);
+                                    if ($existing->fetch() || $existingUser->fetch()) {
                                         throw new RuntimeException('Email or username already exists.');
                                     }
-                                    $hash = password_hash($password !== '' ? $password : random_password(10), PASSWORD_BCRYPT);
+                                    $tempPassword = $password !== '' ? $password : generate_strong_password(16);
+                                    $hash = password_hash_secure($tempPassword);
                                     $pdo->prepare("INSERT INTO canteen_staff (full_name, email, phone, username, password, force_password_change, is_active, role, can_verify_tokens, can_complete_orders, can_view_pending_orders) VALUES (?,?,?,?,?,1,1,?,?,?,?)")
                                         ->execute([$name, $email, $phone, $username, $hash, $role, $canVerify, $canComplete, $canViewPending]);
                                     $newId = (int)$pdo->lastInsertId();
+                                    $pdo->prepare("INSERT INTO users (role, ref_id, email, password, force_password_change, is_active) VALUES ('canteen', ?, ?, ?, 1, 1)")
+                                        ->execute([$newId, $email, $hash]);
                                     $pdo->prepare("INSERT INTO staff_activity_log (staff_id, action, details) VALUES (?, ?, ?)")
                                         ->execute([$newId, 'create', 'Created staff member']);
                                     audit((int)$manager['user_id'], 'staff.create', 'Created canteen staff ' . $username);
                                     $msg = 'Staff member added.';
+                                    if ($password === '') {
+                                        $msg .= ' Temporary password: ' . $tempPassword . ' — share it securely; it must be changed at first login.';
+                                    }
                                 }
                                 $pdo->commit();
                             } catch (Throwable $e) {
-                                $pdo->rollBack();
-                                $err = $e->getMessage();
+                                if ($pdo->inTransaction()) {
+                                    $pdo->rollBack();
+                                }
+                                app_log('staff save failed: ' . $e->getMessage());
+                                $err = ($e instanceof RuntimeException) ? $e->getMessage() : 'Could not save the staff member.';
                             }
                         }
                     }
@@ -357,17 +425,21 @@ class CanteenController
     public function cancelOrder(): void
     {
         require_role(['canteen']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/orders')); }
         $id = (int)($_POST['id'] ?? 0);
+        if ($id <= 0) { flash_set('error', 'Invalid order.'); redirect(url('index.php?action=canteen/orders')); }
         $pdo = db();
-        // Refund the student
+        $cancelled = false;
         $pdo->beginTransaction();
         try {
             $s = $pdo->prepare("SELECT * FROM orders WHERE id=? FOR UPDATE");
             $s->execute([$id]);
             $o = $s->fetch();
-            if ($o && in_array($o['status'], ['pending','accepted','preparing','ready'], true)) {
-                $pdo->prepare("UPDATE orders SET status='cancelled', cancelled_at=NOW(), updated_at=NOW() WHERE id=?")->execute([$id]);
+            $upd = $pdo->prepare("UPDATE orders SET status='cancelled', cancelled_at=NOW(), updated_at=NOW() WHERE id=? AND status IN ('pending','accepted','preparing','ready')");
+            $upd->execute([$id]);
+            if ($o && $upd->rowCount() === 1) {
+                $cancelled = true;
                 // Refund to student wallet
                 $pdo->prepare("UPDATE wallets SET balance = balance + ? WHERE student_id = ?")
                     ->execute([$o['total_amount'], $o['student_id']]);
@@ -381,7 +453,11 @@ class CanteenController
             $pdo->rollBack();
             app_log('cancel order: ' . $e->getMessage());
         }
-        flash_set('success', 'Order cancelled and refund issued.');
+        if ($cancelled) {
+            flash_set('success', 'Order cancelled and refund issued.');
+        } else {
+            flash_set('error', 'That order could not be cancelled.');
+        }
         redirect(url('index.php?action=canteen/orders'));
     }
 
@@ -403,6 +479,7 @@ class CanteenController
     public function menuSave(): void
     {
         require_role(['canteen']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/menu')); }
         $pdo = db();
         $id = (int)($_POST['id'] ?? 0);
@@ -412,26 +489,38 @@ class CanteenController
         $cat = $_POST['category'] ?? 'veg';
         $avail = isset($_POST['is_available']) ? 1 : 0;
         if (!in_array($cat, ['veg','nonveg','snacks','drinks','desserts'], true)) $cat = 'veg';
-        if ($name === '' || $price <= 0) {
-            flash_set('error', 'Name and positive price are required.');
+        if ($name === '' || $price <= 0 || $price > 100000) {
+            flash_set('error', 'Name and a valid positive price are required.');
             redirect(url('index.php?action=canteen/menu'));
         }
 
-        $imageName = $_POST['existing_image'] ?? null;
+        // Accept only a plain filename for the previously stored image.
+        $imageName = null;
+        $existing = (string)($_POST['existing_image'] ?? '');
+        if ($existing !== '' && basename($existing) === $existing && preg_match('/^menu_[A-Za-z0-9]+\.(jpg|png|webp|gif)$/', $existing)) {
+            $imageName = $existing;
+        }
 
         if (!empty($_FILES['image']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
             $f = $_FILES['image'];
+            if (!is_uploaded_file($f['tmp_name'])) {
+                flash_set('error', 'Invalid upload.'); redirect(url('index.php?action=canteen/menu'));
+            }
             $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
             $mime = mime_content_type($f['tmp_name']);
             if (!isset($allowed[$mime])) { flash_set('error', 'Unsupported image type.'); redirect(url('index.php?action=canteen/menu')); }
-            if ($f['size'] > 4 * 1024 * 1024) { flash_set('error', 'Image too large (max 4MB).'); redirect(url('index.php?action=canteen/menu')); }
-            $info = getimagesize($f['tmp_name']);
-            if (!$info) { flash_set('error', 'Invalid image.'); redirect(url('index.php?action=canteen/menu')); }
-            $imageName = uniqid('menu_', true) . '.' . $allowed[$mime];
-            if (!is_dir(MENU_UPLOAD_PATH)) { @mkdir(MENU_UPLOAD_PATH, 0777, true); }
-            if (!move_uploaded_file($f['tmp_name'], MENU_UPLOAD_PATH . $imageName)) {
-                $imageName = $_POST['existing_image'] ?? null;
+            if ($f['size'] <= 0 || $f['size'] > 4 * 1024 * 1024) { flash_set('error', 'Image too large (max 4MB).'); redirect(url('index.php?action=canteen/menu')); }
+            $info = @getimagesize($f['tmp_name']);
+            if (!$info || empty($info[0]) || empty($info[1]) || ($info[0] * $info[1]) > 25000000) {
+                flash_set('error', 'Invalid image.'); redirect(url('index.php?action=canteen/menu'));
             }
+            $imageName = 'menu_' . bin2hex(random_bytes(12)) . '.' . $allowed[$mime];
+            if (!is_dir(MENU_UPLOAD_PATH)) { @mkdir(MENU_UPLOAD_PATH, 0755, true); }
+            if (!move_uploaded_file($f['tmp_name'], MENU_UPLOAD_PATH . $imageName)) {
+                flash_set('error', 'Could not store the uploaded image.');
+                redirect(url('index.php?action=canteen/menu'));
+            }
+            @chmod(MENU_UPLOAD_PATH . $imageName, 0644);
         }
 
         if ($id > 0) {
@@ -449,10 +538,14 @@ class CanteenController
     public function menuDelete(): void
     {
         require_role(['canteen']);
+        require_post();
         if (!csrf_check()) { flash_set('error', 'Invalid CSRF token.'); redirect(url('index.php?action=canteen/menu')); }
         $id = (int)($_POST['id'] ?? 0);
         if ($id > 0) {
-            db()->prepare("DELETE FROM menu_items WHERE id=?")->execute([$id]);
+            $pdo = db();
+            // Remove dependent specials first so the item can be deleted cleanly.
+            $pdo->prepare("DELETE FROM daily_specials WHERE menu_item_id=?")->execute([$id]);
+            $pdo->prepare("DELETE FROM menu_items WHERE id=?")->execute([$id]);
             flash_set('success', 'Item deleted.');
         }
         redirect(url('index.php?action=canteen/menu'));
@@ -467,12 +560,22 @@ class CanteenController
             if (!csrf_check()) { $msg = 'Invalid CSRF token.'; }
             else {
                 $mid = (int)($_POST['menu_item_id'] ?? 0);
-                $expires = $_POST['expires_at'] ?? date('Y-m-d H:i:s', strtotime('+1 day'));
-                if ($mid > 0) {
-                    $pdo->prepare("UPDATE daily_specials SET is_active=0 WHERE is_active=1")->execute();
-                    $pdo->prepare("INSERT INTO daily_specials (menu_item_id, special_date, expires_at, is_active, created_by) VALUES (?, CURDATE(), ?, 1, ?)")
-                        ->execute([$mid, $expires, $_SESSION['user_id']]);
-                    $msg = 'Today\'s special set.';
+                $expiresRaw = (string)($_POST['expires_at'] ?? '');
+                $expiresTs = $expiresRaw !== '' ? strtotime($expiresRaw) : strtotime('+1 day');
+                if ($expiresTs === false || $expiresTs <= time()) {
+                    $msg = 'Choose a valid future expiry time.';
+                } elseif ($mid > 0) {
+                    $check = $pdo->prepare("SELECT id FROM menu_items WHERE id = ? LIMIT 1");
+                    $check->execute([$mid]);
+                    if (!$check->fetch()) {
+                        $msg = 'Select a valid menu item.';
+                    } else {
+                        $expires = date('Y-m-d H:i:s', $expiresTs);
+                        $pdo->prepare("UPDATE daily_specials SET is_active=0 WHERE is_active=1")->execute();
+                        $pdo->prepare("INSERT INTO daily_specials (menu_item_id, special_date, expires_at, is_active, created_by) VALUES (?, CURDATE(), ?, 1, ?)")
+                            ->execute([$mid, $expires, $_SESSION['user_id']]);
+                        $msg = 'Today\'s special set.';
+                    }
                 }
             }
         }

@@ -1,15 +1,15 @@
 <?php
 // Shared bootstrap for /api endpoints. Loads config, starts session, returns
-// JSON for any uncaught errors. Each endpoint should still validate auth/CSRF.
+// JSON for any uncaught errors. Each endpoint still validates auth/CSRF/roles.
 declare(strict_types=1);
 
-if (session_status() === PHP_SESSION_NONE) {
-    require_once dirname(__DIR__, 2) . '/config/constants.php';
-    require_once dirname(__DIR__, 2) . '/config/database.php';
-    require_once dirname(__DIR__, 2) . '/config/functions.php';
-}
+define('SMEIC_API', true);
 
-// Force JSON output even on uncaught exceptions
+require_once dirname(__DIR__, 2) . '/config/constants.php';
+require_once dirname(__DIR__, 2) . '/config/database.php';
+require_once dirname(__DIR__, 2) . '/config/functions.php';
+
+// Force JSON output even on uncaught exceptions.
 ini_set('display_errors', '0');
 set_exception_handler(function (Throwable $e) {
     if (!headers_sent()) {
@@ -21,6 +21,12 @@ set_exception_handler(function (Throwable $e) {
     exit;
 });
 
+send_security_headers();
 header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store');
+header('Cache-Control: no-store, private');
 header('X-Content-Type-Options: nosniff');
+
+// API sessions use the same idle-timeout policy as page sessions.
+if (!session_touch()) {
+    json_response(['ok' => false, 'error' => 'Session expired'], 401);
+}

@@ -2,6 +2,8 @@
 // Front controller / router for SMEIC School Canteen
 declare(strict_types=1);
 
+define('SMEIC_APP', true);
+
 // Ensure no stray notices leak as output
 error_reporting(E_ALL);
 ini_set('display_errors', '0');
@@ -16,6 +18,27 @@ require_once dirname(__DIR__) . '/config/functions.php';
 // Composer autoload (if installed). Fall back to a stub if vendor missing.
 if (is_file(dirname(__DIR__) . '/vendor/autoload.php')) {
     require_once dirname(__DIR__) . '/vendor/autoload.php';
+}
+
+// Harden every dynamic response, including login/home pages.
+send_security_headers();
+
+// Redirect to HTTPS when the deployment explicitly requires it.
+if (FORCE_HTTPS && !request_is_https()) {
+    $httpsHost = parse_url(BASE_URL, PHP_URL_HOST);
+    if (!$httpsHost) {
+        $httpsHost = $_SERVER['HTTP_HOST'] ?? '';
+    }
+    if ($httpsHost !== '') {
+        $requestUri = $_SERVER['REQUEST_URI'] ?? '/';
+        redirect('https://' . $httpsHost . $requestUri);
+    }
+}
+
+// Expire idle sessions and periodically rotate the session id.
+if (!session_touch()) {
+    flash_set('error', 'Your session expired. Please log in again.');
+    redirect(url('index.php?action=login'));
 }
 
 // Session guard for force_password_change redirect

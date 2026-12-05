@@ -33,8 +33,14 @@ CREATE TABLE canteen_staff (
     full_name VARCHAR(150) NOT NULL,
     email VARCHAR(190) NOT NULL UNIQUE,
     phone VARCHAR(20) DEFAULT NULL,
+    username VARCHAR(50) DEFAULT NULL UNIQUE,
     password VARCHAR(255) NOT NULL,
     force_password_change TINYINT(1) NOT NULL DEFAULT 1,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    role ENUM('manager','staff') NOT NULL DEFAULT 'staff',
+    can_verify_tokens TINYINT(1) NOT NULL DEFAULT 1,
+    can_complete_orders TINYINT(1) NOT NULL DEFAULT 1,
+    can_view_pending_orders TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
@@ -162,10 +168,12 @@ CREATE TABLE orders (
     picked_up_at DATETIME DEFAULT NULL,
     cancelled_at DATETIME DEFAULT NULL,
     pickup_token VARCHAR(40) DEFAULT NULL,
+    token_generated_at DATETIME DEFAULT NULL,
     pickup_reminder_count INT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_order_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+    CONSTRAINT fk_order_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    UNIQUE KEY uniq_pickup_token (pickup_token)
 ) ENGINE=InnoDB;
 
 CREATE INDEX idx_order_status ON orders(status);
@@ -238,7 +246,7 @@ CREATE TABLE feedback (
 CREATE TABLE password_resets (
     id INT AUTO_INCREMENT PRIMARY KEY,
     email VARCHAR(190) NOT NULL,
-    token VARCHAR(100) NOT NULL,
+    token CHAR(64) NOT NULL COMMENT 'SHA-256 hash of the emailed token',
     expires_at DATETIME NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
@@ -255,6 +263,35 @@ CREATE TABLE audit_logs (
     action VARCHAR(100) NOT NULL,
     details TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- STAFF ACTIVITY
+-- ----------------------------------------------------------------------------
+CREATE TABLE staff_activity_log (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    staff_id INT NOT NULL,
+    action VARCHAR(120) NOT NULL,
+    details TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_staff_log_staff (staff_id),
+    INDEX idx_staff_log_created (created_at)
+) ENGINE=InnoDB;
+
+-- ----------------------------------------------------------------------------
+-- TOKEN VERIFICATION LOG (tokens are stored as truncated hashes only)
+-- ----------------------------------------------------------------------------
+CREATE TABLE token_verification_log (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_id INT DEFAULT NULL,
+    token VARCHAR(20) NOT NULL,
+    success TINYINT(1) NOT NULL DEFAULT 0,
+    staff_id INT DEFAULT NULL,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_tvlog_order (order_id),
+    INDEX idx_tvlog_token (token),
+    INDEX idx_tvlog_created (created_at)
 ) ENGINE=InnoDB;
 
 -- ----------------------------------------------------------------------------
@@ -289,41 +326,42 @@ CREATE TABLE behavioral_scores (
 -- SEED DATA
 -- ============================================================================
 
--- Canteen staff
-INSERT INTO canteen_staff (id, full_name, email, phone, password, force_password_change)
-VALUES (1, 'Canteen Manager', 'canteen@canteen.com', '9000000000',
-        '[REDACTED]', 1);
+-- Canteen staff. Seeded accounts have an unusable random password and must be
+-- activated with scripts/create-admin.php --role=canteen before first use.
+INSERT INTO canteen_staff (id, full_name, email, phone, username, password, force_password_change, is_active, role, can_verify_tokens, can_complete_orders, can_view_pending_orders)
+VALUES (1, 'Canteen Manager', 'canteen@canteen.com', '9000000000', 'canteen',
+        '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1, 1, 'manager', 1, 1, 1);
 
--- Admin user (uses users table only; ref_id points to a placeholder admin row)
--- We treat admin as self-contained in users table.
+-- Admin user (uses users table only; ref_id points to a placeholder admin row).
+-- Activate with scripts/create-admin.php before first use.
 INSERT INTO users (id, role, ref_id, email, password, force_password_change, is_active)
 VALUES (1, 'admin', 1, 'admin@canteen.com',
-        '[REDACTED]', 1, 1);
+        '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1, 1);
 
 -- Parents
 INSERT INTO parents (id, parent_id, full_name, email, phone, address, wallet_balance, password, force_password_change)
 VALUES
 (1, 'P10001', 'Ramesh Kumar', 'parent1@school.com', '9111111111', '12 Park Street', 500.00,
-    '[REDACTED]', 1),
+    '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1),
 (2, 'P10002', 'Sunita Sharma', 'parent2@school.com', '9222222222', '45 Lake View', 750.00,
-    '[REDACTED]', 1);
+    '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1);
 
 -- Mirror parents into users table for unified auth
 INSERT INTO users (id, role, ref_id, email, password, force_password_change, is_active) VALUES
-(10, 'parent', 1, 'parent1@school.com', '[REDACTED]', 1, 1),
-(11, 'parent', 2, 'parent2@school.com', '[REDACTED]', 1, 1);
+(10, 'parent', 1, 'parent1@school.com', '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1, 1),
+(11, 'parent', 2, 'parent2@school.com', '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1, 1);
 
 -- Mirror canteen staff into users for unified auth
 INSERT INTO users (id, role, ref_id, email, password, force_password_change, is_active) VALUES
-(20, 'canteen', 1, 'canteen@canteen.com', '[REDACTED]', 1, 1);
+(20, 'canteen', 1, 'canteen@canteen.com', '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1, 1);
 
 -- Students
 INSERT INTO students (id, student_id, full_name, class_name, roll_no, address, behavioral_score, parent_id, password, force_password_change)
 VALUES
 (1, 'S10001', 'Aarav Kumar', '10-A', '12', '12 Park Street', 95, 1,
-    '[REDACTED]', 1),
+    '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1),
 (2, 'S10002', 'Diya Sharma', '9-B', '5', '45 Lake View', 98, 2,
-    '[REDACTED]', 1);
+    '$2y$12$H8a6IysnG95xVb71Aq0fR.jMrQyhtejJb..Jv7KNNLkfVIegZb57O', 1);
 
 -- Student parent links
 INSERT INTO student_parent_links (student_id, parent_id, relationship) VALUES
@@ -370,9 +408,10 @@ INSERT INTO behavioral_scores (student_id, score, reason, updated_by) VALUES
 INSERT INTO parent_preferences (parent_id, menu_item_id, preference_date, note) VALUES
 (1, 5, CURDATE(), 'Try the burger today — it is freshly prepared!');
 
--- The seeded password hash above is for '[REDACTED]' (also reused for
--- [REDACTED], [REDACTED], [REDACTED]). The application will detect the
--- force_password_change=1 flag on first login and require a new password.
--- The hash is the bcrypt of '[REDACTED]' generated by password_hash().
+-- No default passwords are shipped. Every seeded account uses a random,
+-- undisclosed bcrypt hash and force_password_change=1. Activate the admin and
+-- canteen manager with scripts/create-admin.php, then reset/create student and
+-- parent passwords from the admin panel. Never import demo data into
+-- production without changing these accounts.
 
 -- Done.

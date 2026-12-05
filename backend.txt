@@ -369,13 +369,10 @@ public/.htaccess
   WHAT: Apache configuration that disables directory listing (people can't
         browse your folders) and blocks sensitive files.
 
-public/generate_hashes.php
-  WHAT: A one-time utility script. Run it ONCE to set real bcrypt passwords
-        for the demo accounts. Then you can delete it.
-
-public/clear_force_change.php
-  WHAT: Another one-time utility. Clears the "force password change" flag
-        if you get stuck on the password change screen.
+scripts/create-admin.php
+  WHAT: CLI-only installer for the admin and canteen manager accounts.
+        Generates a strong temporary password and never exposes a web route.
+        Run: php scripts/create-admin.php --email=admin@example.com
 
 public/assets/css/style.css (1,276 lines)
   WHAT: The custom CSS design system. Defines colors, buttons, cards,
@@ -485,8 +482,8 @@ STEP 3: Password check:
   → password_verify($_POST['password'], $row['password'])
   → This compares the entered password against the stored bcrypt hash
   → bcrypt is a ONE-WAY hash — you can't reverse it to get the password
-  → Example: "[REDACTED]" might be stored as "$2y$10$xK9..."
-  → password_verify() knows how to check if "[REDACTED]" matches that hash
+  → Example: "Example-Passphrase-42!" might be stored as "$2y$10$xK9..."
+  → password_verify() knows how to check if "Example-Passphrase-42!" matches that hash
 
 STEP 4: On successful login:
   → session_regenerate_id(true)  ← Creates a NEW session ID
@@ -611,19 +608,18 @@ WHAT IS HASHING?
   Hashing is a ONE-WAY transformation. You can turn a password INTO a hash,
   but you CANNOT turn a hash BACK into a password.
 
-  Plain text:  "[REDACTED]"
-  Bcrypt hash: "$2y$10$xK9Z8Q7W6E5R4T3Y2U1I0O9P8L7K6J5H4G3F2D1S0A9Z8X7C6V5"
+  Plain text:  "Example-Passphrase-42!"
+  Bcrypt hash: "$2y$12$..."
 
-  When someone logs in with "[REDACTED]", PHP calculates the hash and
-  compares it to the stored hash. If they match, the password is correct.
+  When someone logs in with the correct plain-text password, PHP calculates
+  the hash and compares it to the stored hash.
 
 THE CODE:
-  // To store a password:
-  $hash = password_hash('[REDACTED]', PASSWORD_BCRYPT);
-  // Cost factor: 10 (default, good balance of speed and security)
+  // To store a password (cost 12):
+  $hash = password_hash($plain, PASSWORD_BCRYPT, ['cost' => 12]);
 
   // To verify a password:
-  password_verify('[REDACTED]', $stored_hash);  // Returns true or false
+  password_verify($plain, $stored_hash);  // Returns true or false
 
 WHERE PASSWORDS ARE STORED:
   The same password is stored in TWO places (kept in sync):
@@ -660,7 +656,7 @@ ALL 19 TABLES EXPLAINED:
 
 2. students
    Stores student profiles.
-   Columns: id, student_id (S10001), full_name, class_name, roll_no, behavioral_score, parent_id, password
+   Columns: id, student_id (auto-generated S#####), full_name, class_name, roll_no, behavioral_score, parent_id, password
    WHY:  Each student has their own account linked to a parent.
 
 3. parents
@@ -1372,21 +1368,22 @@ ADDING A NEW PAYMENT GATEWAY:
 ================================================================================
 
 "Database connection failed"
-  CAUSE: MySQL is not running, or wrong credentials in config/database.php
-  FIX: Start MySQL in XAMPP. Check host/user/password in config/database.php.
+  CAUSE: MySQL is not running, or wrong credentials in config/local.php
+  FIX: Start MySQL in XAMPP. Check host/user/password/database in config/local.php
+       or the SMEIC_DB_* environment variables.
 
-"Invalid login" for all accounts
-  CAUSE: The database has placeholder password hashes, not real bcrypt hashes
-  FIX: Open http://localhost/SMEIC/public/generate_hashes.php in your browser
+"Invalid login"
+  CAUSE: The account has not been activated or the password is wrong.
+  FIX: Create/reset the admin or manager with scripts/create-admin.php.
+       Reset student/parent passwords from the admin panel.
 
 Page keeps redirecting to change-password
-  CAUSE: force_password_change = 1 in your session
-  FIX: Log in once with the default password. You'll be sent to change-password.
-       Set a new password there. Or visit clear_force_change.php.
+  CAUSE: force_password_change = 1 for the account
+  FIX: Complete the change-password screen with a policy-compliant password.
 
 "500 Internal Server Error"
   CAUSE: A PHP error occurred
-  FIX: Check logs/php_error.log for the detailed error message
+  FIX: Check logs/php_error.log (direct web access is denied)
 
 Image upload fails
   CAUSE: The uploads directory is not writable

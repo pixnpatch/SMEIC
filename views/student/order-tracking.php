@@ -97,14 +97,9 @@
                 ?>
             <?php endif; ?>
         <?php endif; ?>
-        <form method="post" action="<?= e(url('index.php?action=student/pickup')) ?>" class="mt-5">
-            <?= csrf_field() ?>
-            <input type="hidden" name="order_id" value="<?= e($order['id']) ?>">
-            <button class="btn btn-success btn-lg">
-                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M5 13l4 4L19 7"/></svg>
-                I have picked up the order
-            </button>
-        </form>
+        <p class="mt-5" style="font-size: 0.82rem; color: var(--muted);">
+            The canteen team will scan or enter this token when you collect your order.
+        </p>
     </div>
 </div>
 <?php endif; ?>

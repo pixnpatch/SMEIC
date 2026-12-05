@@ -9,7 +9,7 @@
                     </span>
                     <div>
                         <div class="auth-card-title"><?= !empty($forced) ? 'Set your new password' : 'Change your password' ?></div>
-                        <div class="auth-card-sub">Must be at least 6 characters</div>
+                        <div class="auth-card-sub">At least 12 characters with upper, lower, number, and symbol</div>
                     </div>
                 </div>
             </div>
@@ -30,15 +30,15 @@
                     <?= csrf_field() ?>
                     <div>
                         <label class="form-label" for="current-password">Current password</label>
-                        <input type="password" id="current-password" name="current_password" class="form-input" required>
+                        <input type="password" id="current-password" name="current_password" class="form-input" required autocomplete="current-password">
                     </div>
                     <div>
                         <label class="form-label" for="new-password">New password</label>
-                        <input type="password" id="new-password" name="new_password" class="form-input" minlength="6" required>
+                        <input type="password" id="new-password" name="new_password" class="form-input" minlength="12" maxlength="128" required autocomplete="new-password">
                     </div>
                     <div>
                         <label class="form-label" for="confirm-password">Confirm new password</label>
-                        <input type="password" id="confirm-password" name="confirm_password" class="form-input" minlength="6" required>
+                        <input type="password" id="confirm-password" name="confirm_password" class="form-input" minlength="12" maxlength="128" required autocomplete="new-password">
                     </div>
                     <button type="submit" class="btn btn-primary w-full" style="min-height: 2.9rem;">
                         <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M5 13l4 4L19 7"/></svg>
